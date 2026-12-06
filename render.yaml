@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: spectraops-website
+    runtime: node
+    buildCommand: npm install && npm install --prefix backend && npm run build --prefix frontend
+    startCommand: node backend/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
