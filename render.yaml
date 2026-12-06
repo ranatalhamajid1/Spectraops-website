@@ -2,6 +2,7 @@ services:
   - type: web
     name: spectraops-website
     runtime: node
+    plan: free
     buildCommand: npm install && npm install --prefix backend && npm run build --prefix frontend
     startCommand: node backend/server.js
     healthCheckPath: /api/health
