@@ -1,3 +1,4 @@
+require('dotenv').config();
 const db = require('../config/database');
 
 async function initDatabase() {
@@ -13,10 +14,7 @@ async function initDatabase() {
         console.log('');
         console.log('✅ Database initialized successfully!');
         console.log('');
-        console.log('🔑 Default admin credentials:');
-        console.log('   Username: admin');
-        console.log('   Password: SpectraOps2025!');
-        console.log('   Email: spectraopsofficial@gmail.com');
+        console.log('🔑 Admin username: admin (password comes from ADMIN_PASSWORD)');
         
         process.exit(0);
     } catch (error) {
