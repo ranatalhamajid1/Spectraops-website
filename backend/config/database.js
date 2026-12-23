@@ -339,8 +339,13 @@ class Database {
         const existingAdmin = await this.get('SELECT COUNT(*) as count FROM admin_users');
         
         if (existingAdmin.count === 0) {
-            const defaultPassword = 'SpectraOps2025!';
-            const hashedPassword = await bcrypt.hash(defaultPassword, 12);
+            // Set ADMIN_PASSWORD in the hosting settings or in backend/.env. Never commit it.
+            const adminPassword = process.env.ADMIN_PASSWORD;
+            if (!adminPassword) {
+                console.warn('⚠️ ADMIN_PASSWORD is not set. No admin accounts were created.');
+                return;
+            }
+            const hashedPassword = await bcrypt.hash(adminPassword, 12);
             
             const usersToSeed = [
                 { username: 'admin', email: 'spectraopsofficial@gmail.com', name: 'Rana Talha Majid', role: 'super_admin' },

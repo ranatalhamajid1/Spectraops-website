@@ -65,6 +65,7 @@ Hosting on a virtual private server (e.g., **DigitalOcean Droplet**, **Hetzner C
    ```env
    PORT=3000
    JWT_SECRET=your_secure_jwt_secret
+   ADMIN_PASSWORD=your_private_admin_password
    JWT_REFRESH_SECRET=your_secure_jwt_refresh_secret
    DATABASE_PATH=/var/www/spectraops/backend/data/spectraops.db
    ```
@@ -115,7 +116,7 @@ Render offers free hosting for Node.js web services.
   2. Create a new **Web Service** on Render.
   3. Set **Build Command**: `npm install && npm run build --prefix frontend && npm install --prefix backend`.
   4. Set **Start Command**: `node backend/server.js`.
-  5. Under **Environment**, add your `JWT_SECRET` variables.
+  5. Under **Environment**, add your `JWT_SECRET` variables and `ADMIN_PASSWORD` (the admin login password).
   6. Map your custom domain in the Render Dashboard and configure the DNS settings at your domain registrar.
 * **Pro**: Easiest deployment, automatic free SSL, and completely free.
 * **Con**: Render Free Tier storage is ephemeral. The SQLite database will reset to default states whenever the app goes to sleep or restarts due to inactivity.
