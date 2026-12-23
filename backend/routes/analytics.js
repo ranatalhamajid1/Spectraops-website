@@ -2,6 +2,7 @@ const express = require('express');
 const db = require('../config/database');
 const authMiddleware = require('../middleware/auth');
 
+const { readTimeframe } = require('../config/timeframe');
 const router = express.Router();
 
 // Real-time analytics endpoint
@@ -60,7 +61,7 @@ router.get('/realtime', authMiddleware, async (req, res) => {
 // Advanced analytics with predictive insights
 router.get('/insights', authMiddleware, async (req, res) => {
     try {
-        const timeframe = req.query.timeframe || '30d';
+        const { label: timeframe, period } = readTimeframe(req.query.timeframe);
         
         // Traffic trends
         const trafficTrends = await db.all(`
@@ -80,7 +81,7 @@ router.get('/insights', authMiddleware, async (req, res) => {
                     END
                 ) * 100 as bounce_rate
             FROM page_views 
-            WHERE created_at >= datetime('now', '-${timeframe}')
+            WHERE created_at >= datetime('now', '-${period}')
             GROUP BY DATE(created_at)
             ORDER BY date DESC
         `);
@@ -94,7 +95,7 @@ router.get('/insights', authMiddleware, async (req, res) => {
                 (SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) * 100.0 / COUNT(*)) as success_rate,
                 COUNT(DISTINCT DATE(created_at)) as active_days
             FROM security_tool_usage
-            WHERE created_at >= datetime('now', '-${timeframe}')
+            WHERE created_at >= datetime('now', '-${period}')
             GROUP BY tool_name
             ORDER BY total_usage DESC
         `);
@@ -115,7 +116,7 @@ router.get('/insights', authMiddleware, async (req, res) => {
                     ) - julianday(created_at)
                 ) * 86400 as avg_time_on_page
             FROM page_views
-            WHERE created_at >= datetime('now', '-${timeframe}')
+            WHERE created_at >= datetime('now', '-${period}')
             GROUP BY page_path
             ORDER BY views DESC
         `);
@@ -129,7 +130,7 @@ router.get('/insights', authMiddleware, async (req, res) => {
                 (COUNT(DISTINCT cs.session_id) * 100.0 / COUNT(DISTINCT pv.session_id)) as conversion_rate
             FROM page_views pv
             LEFT JOIN contact_submissions cs ON pv.session_id = cs.session_id
-            WHERE pv.created_at >= datetime('now', '-${timeframe}')
+            WHERE pv.created_at >= datetime('now', '-${period}')
         `);
 
         res.json({
@@ -156,12 +157,12 @@ router.get('/insights', authMiddleware, async (req, res) => {
 router.get('/export', authMiddleware, async (req, res) => {
     try {
         const format = req.query.format || 'json';
-        const timeframe = req.query.timeframe || '30d';
+        const { label: timeframe, period } = readTimeframe(req.query.timeframe);
 
         const data = await Promise.all([
-            db.all(`SELECT * FROM page_views WHERE created_at >= datetime('now', '-${timeframe}')`),
-            db.all(`SELECT * FROM contact_submissions WHERE created_at >= datetime('now', '-${timeframe}')`),
-            db.all(`SELECT * FROM security_tool_usage WHERE created_at >= datetime('now', '-${timeframe}')`)
+            db.all(`SELECT * FROM page_views WHERE created_at >= datetime('now', '-${period}')`),
+            db.all(`SELECT * FROM contact_submissions WHERE created_at >= datetime('now', '-${period}')`),
+            db.all(`SELECT * FROM security_tool_usage WHERE created_at >= datetime('now', '-${period}')`)
         ]);
 
         const exportData = {

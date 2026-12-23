@@ -5,8 +5,7 @@ const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const db = require('../config/database');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'SpectraOpsSuperSecretJWTKey2026';
-const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'SpectraOpsSuperSecretJWTRefreshKey2026';
+const { JWT_SECRET, JWT_REFRESH_SECRET } = require('../config/secrets');
 const ACCESS_TOKEN_EXPIRY = '15m'; // Short-lived access token
 const REFRESH_TOKEN_EXPIRY_DAYS = 7;
 

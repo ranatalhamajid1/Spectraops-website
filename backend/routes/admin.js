@@ -2,6 +2,7 @@ const express = require('express');
 const authMiddleware = require('../middleware/auth');
 const db = require('../config/database');
 
+const { readTimeframe } = require('../config/timeframe');
 const router = express.Router();
 
 // Apply auth middleware to all admin routes
@@ -10,7 +11,7 @@ router.use(authMiddleware);
 // Dashboard statistics
 router.get('/dashboard/stats', async (req, res) => {
     try {
-        const timeframe = req.query.timeframe || '30d';
+        const { label: timeframe, period } = readTimeframe(req.query.timeframe);
         
         const stats = await Promise.all([
             // Contact submissions
@@ -20,7 +21,7 @@ router.get('/dashboard/stats', async (req, res) => {
                     SUM(CASE WHEN status = 'new' THEN 1 ELSE 0 END) as new_count,
                     SUM(CASE WHEN created_at >= datetime('now', '-7d') THEN 1 ELSE 0 END) as week_count
                 FROM contact_submissions
-                WHERE created_at >= datetime('now', '-${timeframe}')
+                WHERE created_at >= datetime('now', '-${period}')
             `),
             
             // Security tool usage
@@ -30,7 +31,7 @@ router.get('/dashboard/stats', async (req, res) => {
                     COUNT(DISTINCT ip_address) as unique_users,
                     AVG(processing_time) as avg_processing_time
                 FROM security_tool_usage
-                WHERE created_at >= datetime('now', '-${timeframe}')
+                WHERE created_at >= datetime('now', '-${period}')
             `),
             
             // Page views
@@ -40,7 +41,7 @@ router.get('/dashboard/stats', async (req, res) => {
                     COUNT(DISTINCT ip_address) as unique_visitors,
                     COUNT(DISTINCT session_id) as sessions
                 FROM page_views
-                WHERE created_at >= datetime('now', '-${timeframe}')
+                WHERE created_at >= datetime('now', '-${period}')
             `),
             
             // News articles
@@ -59,7 +60,7 @@ router.get('/dashboard/stats', async (req, res) => {
                     COUNT(CASE WHEN severity = 'high' THEN 1 END) as high_severity,
                     COUNT(CASE WHEN resolved = 0 THEN 1 END) as unresolved
                 FROM security_events
-                WHERE created_at >= datetime('now', '-${timeframe}')
+                WHERE created_at >= datetime('now', '-${period}')
             `)
         ]);
 
