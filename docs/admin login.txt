@@ -10,17 +10,17 @@ Based on the current server configuration, here are the valid admin login creden
 
 ### **Primary Admin Account:**
 - **Username**: `ranatalhamajid1`
-- **Password**: `SpectraOps2025!`
+- **Password**: (removed, kept private)
 - **Role**: Admin
 - **Access Level**: Full Admin Privileges
 
 ### **Secondary Admin Accounts:**
 - **Username**: `admin`
-- **Password**: `Admin123!`
+- **Password**: (removed, kept private)
 - **Role**: Admin
 
 - **Username**: `talha`
-- **Password**: `Talha2025!`
+- **Password**: (removed, kept private)
 - **Role**: Admin
 
 ## 🌐 **Admin Access URLs:**
@@ -33,7 +33,7 @@ Based on the current server configuration, here are the valid admin login creden
 
 1. Visit `http://localhost:3000/admin-login`
 2. Enter username: `ranatalhamajid1`
-3. Enter password: `SpectraOps2025!`
+3. Enter password: (your private password)
 4. Click "Login to Dashboard"
 5. You'll be redirected to the admin dashboard
 
