@@ -28,10 +28,7 @@ npm run dev
 ### 4. Admin Gateway Access
 To access the administrative terminal logs, CRM pipeline, orders registry, and mail gateway configurations:
 1. Navigate to `/admin-login` (or [http://localhost:5173/admin-login](http://localhost:5173/admin-login)).
-2. Authenticate using the seeded default credentials:
-   * **Username**: `admin`
-   * **Password**: `SpectraOps2025!`
-   * **Email**: `spectraopsofficial@gmail.com`
+2. Sign in with your admin account. Login details are kept private and are not stored in this repository.
 
 ---
 
