@@ -183,7 +183,7 @@ app.get('/api/admin/check', async (req, res) => {
 
     try {
         const jwt = require('jsonwebtoken');
-        const JWT_SECRET = process.env.JWT_SECRET || 'SpectraOpsSuperSecretJWTKey2026';
+        const { JWT_SECRET } = require('./config/secrets');
         const decoded = jwt.verify(token, JWT_SECRET);
         return res.json({
             success: true,

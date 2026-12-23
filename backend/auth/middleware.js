@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 const db = require('../config/database');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'SpectraOpsSuperSecretJWTKey2026';
+const { JWT_SECRET } = require('../config/secrets');
 
 // Middleware to authenticate JWT tokens
 function authenticateToken(req, res, next) {

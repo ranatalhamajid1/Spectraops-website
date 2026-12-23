@@ -28,7 +28,7 @@ router.get('/check', (req, res) => {
 
     try {
         const jwt = require('jsonwebtoken');
-        const JWT_SECRET = process.env.JWT_SECRET || 'SpectraOpsSuperSecretJWTKey2026';
+        const { JWT_SECRET } = require('../config/secrets');
         const decoded = jwt.verify(token, JWT_SECRET);
         
         if (decoded.mfaRequired) {
