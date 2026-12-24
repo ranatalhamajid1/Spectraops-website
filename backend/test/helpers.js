@@ -13,8 +13,9 @@ async function start(env = {}) {
         ...env
     });
     if (env.RATE_LIMIT_OVERRIDE === '') delete process.env.RATE_LIMIT_OVERRIDE;
-    for (const key of ['SMTP_USER', 'TURNSTILE_SECRET_KEY', 'HIBP_API_KEY', 'VIRUSTOTAL_API_KEY', 'ABUSEIPDB_API_KEY', 'RENDER']) if (!(key in env)) delete process.env[key];
+    for (const key of ['RESEND_API_KEY', 'SMTP_USER', 'TURNSTILE_SECRET_KEY', 'HIBP_API_KEY', 'VIRUSTOTAL_API_KEY', 'ABUSEIPDB_API_KEY', 'RENDER']) if (!(key in env)) delete process.env[key];
     const db = require('../config/database');
+    if (db.dbPath !== process.env.DATABASE_PATH) throw new Error('Something loaded the database before start(). The test would write to the real one.');
     await db.initialize();
     const server = require('../app').listen(0);
     await new Promise((resolve) => server.once('listening', resolve));

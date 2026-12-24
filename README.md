@@ -41,7 +41,9 @@ Put these in `backend/.env`, or in your host's settings.
 | `ADMIN_PASSWORD` | Creates the `admin` account. |
 | `SUPPORT_PASSWORD`, `HR_PASSWORD`, `FINANCE_PASSWORD`, `CONTENT_PASSWORD` | Create the other staff accounts. An account without a password isn't created. |
 | `DATABASE_PATH` | Where the SQLite file is kept. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | Send an email for each enquiry, order and application. |
+| `RESEND_API_KEY` | Sends an email for each enquiry, order and application, through [Resend](https://resend.com). |
+| `MAIL_FROM` | Who those emails come from. You only need it once you've verified a domain in Resend. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | Send them through a mail server instead. This doesn't work on Render's free plan, which blocks mail ports. |
 | `NOTIFY_EMAIL` | Who gets those emails. |
 | `TURNSTILE_SECRET_KEY`, `TURNSTILE_SITE_KEY` | Turn on Cloudflare's "I'm human" check on forms. |
 | `HIBP_API_KEY`, `VIRUSTOTAL_API_KEY`, `ABUSEIPDB_API_KEY` | Turn on the four tools that need a data source. Without a key the tool says it's switched off. |
@@ -59,6 +61,13 @@ Put these in `backend/.env`, or in your host's settings.
 
 `render.yaml` has the settings for Render. It asks for `ADMIN_PASSWORD` when you create the service.
 
-**The free plan has no permanent disk.** Every restart or deploy erases enquiries, orders, jobs and articles. Set up email so that you have a copy, or add a disk (paid) and point `DATABASE_PATH` at it, for example `/var/data/spectraops.db`.
+**The free plan has no permanent disk.** Every restart or deploy erases enquiries, orders, jobs and articles. Set up email so that you have a copy (see below), or add a disk (paid) and point `DATABASE_PATH` at it, for example `/var/data/spectraops.db`.
 
 On your own server, use the build and start commands from `render.yaml`, behind Nginx or Caddy with HTTPS, and keep `DATABASE_PATH` in a folder that you back up.
+
+### Turn on email
+
+1. Make a free [Resend](https://resend.com) account **with the address that should get the emails**: `spectraopsofficial@gmail.com`, or your `NOTIFY_EMAIL`. Without a domain, Resend only delivers to that address.
+2. Make an API key there with sending access only.
+3. Put it in your host's settings as `RESEND_API_KEY`.
+4. Sign in as `admin`, open Connections and press "Send a test email". Look in the spam folder too.

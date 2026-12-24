@@ -1,7 +1,8 @@
 const express = require('express');
 const db = require('../config/database');
 const { authenticateToken, requireRole } = require('../auth/middleware');
-const { route } = require('../lib/input');
+const { InputError, route } = require('../lib/input');
+const { limit } = require('../lib/limits');
 const emailService = require('../services/emailService');
 const humanCheck = require('../lib/humanCheck');
 
@@ -21,18 +22,31 @@ router.get('/overview', route(async (req, res) => {
 
 // Says which services are connected, never their keys.
 router.get('/connections', requireRole('admin'), route(async (req, res) => {
-    const failed = await db.get("SELECT COUNT(*) AS count, MAX(created_at) AS latest FROM email_notifications WHERE status = 'failed'");
+    const failed = await db.get("SELECT COUNT(*) AS count, (SELECT error_message FROM email_notifications WHERE status = 'failed' ORDER BY id DESC LIMIT 1) AS reason FROM email_notifications WHERE status = 'failed'");
     res.json({
         success: true,
         failedEmails: failed.count,
+        lastProblem: failed.reason,
+        office: emailService.OFFICE,
         connections: [
-            { name: 'Email notifications', on: emailService.isOn(), settings: 'SMTP_USER, SMTP_PASS' },
+            { name: 'Email notifications', on: emailService.isOn(), settings: 'RESEND_API_KEY' },
             { name: '“I’m human” check on forms', on: humanCheck.isOn(), settings: 'TURNSTILE_SECRET_KEY' },
             { name: 'Email breach tool', on: Boolean(process.env.HIBP_API_KEY), settings: 'HIBP_API_KEY' },
             { name: 'Link and file scanners', on: Boolean(process.env.VIRUSTOTAL_API_KEY), settings: 'VIRUSTOTAL_API_KEY' },
             { name: 'IP reputation tool', on: Boolean(process.env.ABUSEIPDB_API_KEY), settings: 'ABUSEIPDB_API_KEY' }
         ]
     });
+}));
+
+const fewTests = limit({ minutes: 60, max: 5, message: 'That’s 5 test emails in an hour. Try again later.' });
+router.post('/connections/test-email', requireRole('admin'), fewTests, route(async (req, res) => {
+    try {
+        await emailService.sendTest();
+    } catch (err) {
+        console.error('Test email was not sent:', err.message);
+        throw new InputError(err.message);
+    }
+    res.json({ success: true });
 }));
 
 module.exports = router;

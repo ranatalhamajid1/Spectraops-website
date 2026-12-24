@@ -11,6 +11,7 @@ const pages: Record<'privacy' | 'terms' | 'cookies', { title: string; body: Reac
         <p>This page says what this website collects and what we do with it.</p>
         <h2>What you send us</h2>
         <p>When you fill in a form we save what you typed: your name, email address and message, and your phone number, company or CV link if you gave them. We use it to answer you and to do the work you ask for. We don’t sell it.</p>
+        <p>We also send a copy to our own inbox, so that we see it quickly. A service called Resend delivers that email.</p>
         <p>This site doesn’t take payments. Please don’t send passwords, card numbers, tax numbers or ID scans through a form.</p>
         <h2>The free tools</h2>
         <p>We count how often each tool runs and whether it worked. We don’t save what you type or your address.</p>
