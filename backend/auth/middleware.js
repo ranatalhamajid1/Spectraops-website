@@ -1,66 +1,28 @@
 const jwt = require('jsonwebtoken');
-const db = require('../config/database');
-
 const { JWT_SECRET } = require('../config/secrets');
 
-// Middleware to authenticate JWT tokens
+// Older accounts were saved as "super-admin", newer ones as "super_admin".
+const sameRole = (role) => String(role || '').replace(/-/g, '_');
+const isSuperAdmin = (user) => sameRole(user?.role) === 'super_admin';
+
 function authenticateToken(req, res, next) {
-    const authHeader = req.headers['authorization'];
-    const token = (authHeader && authHeader.split(' ')[1]) || req.headers['x-session-token'];
-
-    if (!token) {
-        return res.status(401).json({ success: false, error: 'Authentication token required' });
-    }
-
+    const [scheme, token] = (req.headers.authorization || '').split(' ');
+    if (scheme !== 'Bearer' || !token) return res.status(401).json({ success: false, error: 'Sign in first.' });
     try {
-        const decoded = jwt.verify(token, JWT_SECRET);
-        
-        if (decoded.mfaRequired) {
-            return res.status(403).json({ success: false, error: 'Multi-factor authentication required to complete action' });
-        }
-
-        req.user = {
-            id: decoded.id,
-            username: decoded.username,
-            role: decoded.role
-        };
-        
+        const claims = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+        // The token handed out between the password and the code only opens
+        // the code step.
+        if (claims.mfaRequired || !claims.id) return res.status(401).json({ success: false, error: 'Enter your sign-in code first.' });
+        req.user = { id: claims.id, username: claims.username, role: claims.role };
         next();
-    } catch (error) {
-        console.error('JWT verification error:', error);
-        return res.status(403).json({ success: false, error: 'Session expired or invalid token' });
+    } catch {
+        res.status(401).json({ success: false, error: 'Your session has ended. Sign in again.' });
     }
 }
 
-// Middleware to enforce specific roles (RBAC)
-function requireRole(allowedRoles) {
-    return (req, res, next) => {
-        if (!req.user) {
-            return res.status(401).json({ success: false, error: 'Authentication required' });
-        }
-
-        const userRole = req.user.role;
-
-        // If it's a single role string, convert to array
-        const roles = Array.isArray(allowedRoles) ? allowedRoles : [allowedRoles];
-
-        // Super-admin always bypasses role checks
-        if (userRole === 'super-admin' || userRole === 'super_admin') {
-            return next();
-        }
-
-        if (!roles.includes(userRole)) {
-            return res.status(403).json({
-                success: false, 
-                error: 'Forbidden: You do not have permission to perform this action' 
-            });
-        }
-
-        next();
-    };
-}
-
-module.exports = {
-    authenticateToken,
-    requireRole
+const requireRole = (...allowed) => (req, res, next) => {
+    if (isSuperAdmin(req.user) || allowed.flat().map(sameRole).includes(sameRole(req.user?.role))) return next();
+    res.status(403).json({ success: false, error: 'Your account can’t do this.' });
 };
+
+module.exports = { authenticateToken, isSuperAdmin, requireRole };

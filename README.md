@@ -1,141 +1,64 @@
-# SpectraOps Enterprise Platform
+# SpectraOps
 
-A world-class, premium cybersecurity and AI infrastructure SaaS landing page and administration gateway for **SpectraOps**. Inspired by high-end brutalist design, typography scales, dynamic canvas animations, and a rich dark-theme aesthetic.
+The website of SpectraOps: security testing, web development and company formation.
 
----
+The home page is a pin tumbler lock, cut open. Move the mouse and you pick it. Scroll and a key slides in, lifts every pin to the shear line, and the lock opens onto the rest of the page. Enter a domain, and the server runs 15 real checks on it. Every protection the site doesn't have falls out of the lock, with an explanation and a fix.
 
-## 🚀 Local Development & Testing
+## What's inside
 
-This project consists of a **Modular Express Backend** (serving APIs and database registries on port `3000`) and a **Vite + React Frontend** (running on port `5173`).
+- **Site check:** HTTPS, certificate, TLS version, six browser protection headers, SPF, DMARC and CAA.
+- **20 tools:** certificates, DNS, registration (RDAP), subdomains, blocklists, open ports, leaked passwords, JWT, CVSS and more. Six of them run entirely in the browser.
+- **Forms:** enquiries, company formation orders and job applications.
+- **Staff area:** enquiries, orders, jobs, articles, connections and two-step sign-in, with access by role.
 
-### 1. Prerequisites
-Ensure you have [Node.js (v18+)](https://nodejs.org) installed on your system.
+| Part | Made with |
+| --- | --- |
+| `frontend/` | React 19, TypeScript, Vite, Framer Motion, hand-written CSS |
+| `backend/` | Node.js, Express, SQLite |
 
-### 2. Quick Installation
-From the root workspace directory, install dependencies for the root manager, backend, and frontend concurrently:
+## Run it
+
+You need Node.js 22.18 or newer.
+
 ```bash
 npm run install:all
-```
-
-### 3. Running the Dev Server (Localhost)
-To launch both the backend (with `nodemon` hot-reloading) and the frontend (Vite dev server) simultaneously:
-```bash
 npm run dev
 ```
-* **Frontend Site**: [http://localhost:5173](http://localhost:5173)
-* **Backend API & Health**: [http://localhost:3000/api/health](http://localhost:3000/api/health)
 
-### 4. Admin Gateway Access
-To access the administrative terminal logs, CRM pipeline, orders registry, and mail gateway configurations:
-1. Navigate to `/admin-login` (or [http://localhost:5173/admin-login](http://localhost:5173/admin-login)).
-2. Sign in with your admin account. Login details are kept private and are not stored in this repository.
+The site is at http://localhost:5173 and the server at http://localhost:3000. To sign in at `/admin`, first set `ADMIN_PASSWORD` in `backend/.env`. The username is `admin`.
 
----
+```bash
+npm test
+```
 
-## 🌐 Production Deployment Guides
+## Settings
 
-To publish the entire stack (React static builds + Express REST server) under your domain, choose one of the three paths below based on your budget and scaling requirements.
+Put these in `backend/.env`, or in your host's settings.
 
-> [!IMPORTANT]
-> Because the application relies on **SQLite** (`spectraops.db`) and local JSON configuration, you **must** use a hosting provider that provides **persistent file storage**, otherwise, database items and settings will be wiped out when the server restarts.
+| Name | What it does |
+| --- | --- |
+| `JWT_SECRET` | Signs access tokens. Without it the server makes a new one on each start. |
+| `ADMIN_PASSWORD` | Creates the `admin` account. |
+| `SUPPORT_PASSWORD`, `HR_PASSWORD`, `FINANCE_PASSWORD`, `CONTENT_PASSWORD` | Create the other staff accounts. An account without a password isn't created. |
+| `DATABASE_PATH` | Where the SQLite file is kept. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | Send an email for each enquiry, order and application. |
+| `NOTIFY_EMAIL` | Who gets those emails. |
+| `TURNSTILE_SECRET_KEY`, `TURNSTILE_SITE_KEY` | Turn on Cloudflare's "I'm human" check on forms. |
+| `HIBP_API_KEY`, `VIRUSTOTAL_API_KEY`, `ABUSEIPDB_API_KEY` | Turn on the four tools that need a data source. Without a key the tool says it's switched off. |
 
----
+## Security
 
-### 1. Recommended Way — Standard Linux VPS (Paid VPS)
-Hosting on a virtual private server (e.g., **DigitalOcean Droplet**, **Hetzner Cloud**, **AWS EC2**, or **Linode**) is the most robust and secure way to keep SQLite files intact.
+- The tools refuse private, local and cloud metadata addresses, and check the address again when they connect.
+- Staff sessions use a key in an `HttpOnly`, `SameSite=Strict` cookie that changes on each use. The database only stores its hash. The 15-minute access token stays in memory.
+- Two-step codes and backup codes work once.
+- The content security policy allows no inline scripts.
+- Sign-in, forms and tools have limits per visitor.
+- Tool inputs aren't stored.
 
-#### Steps:
-1. **Build Frontend Assets Locally**:
-   ```bash
-   npm run build:all
-   ```
-   This generates compiled production static files in `frontend/dist/`.
-2. **Server Setup**:
-   Log in to your Ubuntu VPS via SSH and install Node.js, Nginx, and PM2:
-   ```bash
-   sudo apt update
-   curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
-   sudo apt install -y nodejs nginx git
-   sudo npm install -g pm2
-   ```
-3. **Deploy Code**:
-   Clone the repository into `/var/www/spectraops` and run `npm install --production` inside `backend`.
-4. **Environment File**:
-   Create a `.env` file inside the `backend` folder:
-   ```env
-   PORT=3000
-   JWT_SECRET=your_secure_jwt_secret
-   ADMIN_PASSWORD=your_private_admin_password
-   JWT_REFRESH_SECRET=your_secure_jwt_refresh_secret
-   DATABASE_PATH=/var/www/spectraops/backend/data/spectraops.db
-   ```
-5. **Run under PM2**:
-   ```bash
-   pm2 start server.js --name "spectraops"
-   pm2 save
-   pm2 startup
-   ```
-6. **Nginx Reverse Proxy**:
-   Create an Nginx configuration under `/etc/nginx/sites-available/spectraops`:
-   ```nginx
-   server {
-       listen 80;
-       server_name yourdomain.com www.yourdomain.com;
-       location / {
-           proxy_pass http://localhost:3000;
-           proxy_http_version 1.1;
-           proxy_set_header Upgrade $http_upgrade;
-           proxy_set_header Connection 'upgrade';
-           proxy_set_header Host $host;
-           proxy_cache_bypass $http_upgrade;
-       }
-   }
-   ```
-   Enable it (`ln -s`) and reload Nginx (`sudo systemctl restart nginx`).
-7. **Install SSL (HTTPS)**:
-   ```bash
-   sudo apt install certbot python3-certbot-nginx
-   sudo certbot --nginx -d yourdomain.com -d www.yourdomain.com
-   ```
+## Put it online
 
----
+`render.yaml` has the settings for Render. It asks for `ADMIN_PASSWORD` when you create the service.
 
-### 2. Free Way — Render Free Tier or Oracle Cloud Always Free VM
-If you want to host the project without spending any money:
+**The free plan has no permanent disk.** Every restart or deploy erases enquiries, orders, jobs and articles. Set up email so that you have a copy, or add a disk (paid) and point `DATABASE_PATH` at it, for example `/var/data/spectraops.db`.
 
-#### Option A: Oracle Cloud Free Tier (Recommended Free - No Data Loss)
-Oracle offers an **Always Free** VPS tier that acts exactly like a paid Linux server.
-* **Steps**: Sign up for an Oracle Cloud account, spin up an "Always Free" VM instance with Ubuntu, and deploy using the **Standard Linux VPS** instructions above.
-* **Pro**: SQLite database files are saved permanently.
-* **Con**: Registration requires credit card validation.
-
-#### Option B: Render Free Tier (Easiest - Resetting Storage)
-Render offers free hosting for Node.js web services.
-* **Steps**: 
-  1. Create a free account on [Render.com](https://render.com) and link your GitHub repo.
-  2. Create a new **Web Service** on Render.
-  3. Set **Build Command**: `npm install && npm run build --prefix frontend && npm install --prefix backend`.
-  4. Set **Start Command**: `node backend/server.js`.
-  5. Under **Environment**, add your `JWT_SECRET` variables and `ADMIN_PASSWORD` (the admin login password).
-  6. Map your custom domain in the Render Dashboard and configure the DNS settings at your domain registrar.
-* **Pro**: Easiest deployment, automatic free SSL, and completely free.
-* **Con**: Render Free Tier storage is ephemeral. The SQLite database will reset to default states whenever the app goes to sleep or restarts due to inactivity.
-
----
-
-### 3. Paid PaaS Way — Render / Railway (Managed Platform with Persistent Disk)
-If you want a managed Platform-as-a-Service (PaaS) without manually configuring Linux terminals, Nginx, or SSL, but need your database records to persist safely.
-
-#### Steps on Render:
-1. Connect your GitHub repository to a paid **Web Service** ($7/month tier).
-2. Set the build and start commands:
-   * **Build Command**: `npm install && npm run build --prefix frontend && npm install --prefix backend`
-   * **Start Command**: `node backend/server.js`
-3. Scroll down to **Disks** in your service configuration dashboard:
-   * Click **Add Disk**.
-   * Name: `spectraops-db-disk`
-   * Mount Path: `/var/data`
-   * Size: 1 GB (minimum paid disk, approx $1/month).
-4. Add the following environment variable to point your database to the persistent disk path:
-   * `DATABASE_PATH` = `/var/data/spectraops.db`
-5. Connect your custom domain in settings. Render handles all reverse proxies and SSL renewals seamlessly.
+On your own server, use the build and start commands from `render.yaml`, behind Nginx or Caddy with HTTPS, and keep `DATABASE_PATH` in a folder that you back up.

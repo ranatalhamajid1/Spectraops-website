@@ -1,5 +1,8 @@
 const bcrypt = require('bcrypt');
 const db = require('../config/database');
+const { isSuperAdmin } = require('../auth/middleware');
+
+const ROLES = ['super_admin', 'admin', 'support', 'sales', 'hr', 'finance', 'content_manager'];
 
 function isPasswordComplex(password) {
     const minLength = 12;
@@ -28,6 +31,9 @@ class UsersController {
     // Get specific user profile
     async getUserById(req, res) {
         const { id } = req.params;
+        if (!isSuperAdmin(req.user) && req.user.role !== 'admin' && Number(id) !== req.user.id) {
+            return res.status(403).json({ success: false, error: 'Your account can’t do this.' });
+        }
         try {
             const user = await db.get(
                 'SELECT id, username, email, full_name, role, is_active, last_login, created_at FROM admin_users WHERE id = ?',
@@ -53,7 +59,11 @@ class UsersController {
             return res.status(400).json({ success: false, error: 'Missing required fields' });
         }
 
-        if (!isPasswordComplex(password)) {
+        if (!ROLES.includes(role)) {
+            return res.status(400).json({ success: false, error: 'Unknown role' });
+        }
+
+        if (typeof password !== 'string' || !isPasswordComplex(password)) {
             return res.status(400).json({ 
                 success: false, 
                 error: 'Password must be at least 12 characters long and contain at least one uppercase letter, one lowercase letter, one number, and one special character.' 
@@ -99,10 +109,10 @@ class UsersController {
         const { email, fullName, password, role, isActive } = req.body;
 
         // Access control: only super-admin can change role or status, and users can update their own name/email/pass
-        const isSuperAdmin = req.user.role === 'super-admin';
+        const isOwner = isSuperAdmin(req.user);
         const isSelf = parseInt(id) === req.user.id;
 
-        if (!isSuperAdmin && !isSelf) {
+        if (!isOwner && !isSelf) {
             return res.status(403).json({ success: false, error: 'Unauthorized to update this user' });
         }
 
@@ -124,7 +134,7 @@ class UsersController {
                 params.push(fullName);
             }
             if (password) {
-                if (!isPasswordComplex(password)) {
+                if (typeof password !== 'string' || !isPasswordComplex(password)) {
                     return res.status(400).json({ 
                         success: false, 
                         error: 'Password must be at least 12 characters long and contain at least one uppercase letter, one lowercase letter, one number, and one special character.' 
@@ -136,8 +146,9 @@ class UsersController {
             }
 
             // Super-admin only updates
-            if (isSuperAdmin) {
+            if (isOwner) {
                 if (role) {
+                    if (!ROLES.includes(role)) return res.status(400).json({ success: false, error: 'Unknown role' });
                     updates.push('role = ?');
                     params.push(role);
                 }
@@ -158,6 +169,11 @@ class UsersController {
                 `UPDATE admin_users SET ${updates.join(', ')} WHERE id = ?`,
                 params
             );
+
+            // A new password, a new role or a closed account ends that person's sessions.
+            if (password || (isOwner && (role || isActive !== undefined))) {
+                await db.run('DELETE FROM refresh_tokens WHERE user_id = ?', [id]);
+            }
 
             return res.json({ success: true, message: 'User updated successfully' });
 

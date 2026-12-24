@@ -1,24 +1,18 @@
 const express = require('express');
-const CareersController = require('./controller');
+const careers = require('./controller');
 const { authenticateToken, requireRole } = require('../auth/middleware');
+const { limit } = require('../lib/limits');
 
 const router = express.Router();
+const staff = [authenticateToken, requireRole('admin', 'hr')];
 
-// Public routes (for job candidates)
-router.get('/jobs', CareersController.getActiveJobs);
-router.post('/apply', CareersController.submitApplication);
+router.get('/jobs', careers.getOpenJobs);
+router.post('/apply', limit({ minutes: 60, max: 5, message: 'You’ve sent several applications already. Try again in an hour.' }), careers.apply);
 
-// Protected routes (for HR / Administrators)
-router.get('/admin/jobs', authenticateToken, requireRole(['admin', 'super-admin', 'hr']), CareersController.getAllJobs);
-router.post('/admin/jobs', authenticateToken, requireRole(['admin', 'super-admin', 'hr']), CareersController.createJob);
-router.put('/admin/jobs/:id', authenticateToken, requireRole(['admin', 'super-admin', 'hr']), CareersController.updateJob);
-
-router.get('/admin/applications', authenticateToken, requireRole(['admin', 'super-admin', 'hr']), CareersController.getApplications);
-router.put('/admin/applications/:id/status', authenticateToken, requireRole(['admin', 'super-admin', 'hr']), CareersController.updateApplicationStatus);
-
-// Dashboard compatible endpoints (non-admin prefix, supports PUT/PATCH)
-router.get('/applications', authenticateToken, requireRole(['admin', 'super-admin', 'hr']), CareersController.getApplications);
-router.put('/applications/:id/status', authenticateToken, requireRole(['admin', 'super-admin', 'hr']), CareersController.updateApplicationStatus);
-router.patch('/applications/:id/status', authenticateToken, requireRole(['admin', 'super-admin', 'hr']), CareersController.updateApplicationStatus);
+router.get('/admin/jobs', staff, careers.getAllJobs);
+router.post('/admin/jobs', staff, careers.createJob);
+router.put('/admin/jobs/:id/open', staff, careers.setJobOpen);
+router.get('/admin/applications', staff, careers.getApplications);
+router.put('/admin/applications/:id/status', staff, careers.updateApplication);
 
 module.exports = router;

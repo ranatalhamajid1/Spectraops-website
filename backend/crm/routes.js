@@ -1,24 +1,18 @@
 const express = require('express');
-const CrmController = require('./controller');
+const crm = require('./controller');
 const { authenticateToken, requireRole } = require('../auth/middleware');
+const { limit } = require('../lib/limits');
 
 const router = express.Router();
+const forms = limit({ minutes: 60, max: 8, message: 'You’ve sent several forms already. Wait an hour, or email spectraopsofficial@gmail.com.' });
 
-// Public endpoints (no token required)
-router.post('/leads', CrmController.createLead);
-router.post('/orders', CrmController.createOrder);
+router.post('/leads', forms, crm.createLead);
+router.post('/formation', forms, crm.requestFormation);
 
-// CRM routes require session authorization
 router.use(authenticateToken);
-
-// Leads endpoints (Protected)
-router.get('/leads', requireRole(['admin', 'super-admin', 'sales', 'support']), CrmController.getLeads);
-router.get('/leads/:id', requireRole(['admin', 'super-admin', 'sales', 'support']), CrmController.getLeadById);
-router.put('/leads/:id', requireRole(['admin', 'super-admin', 'sales', 'support']), CrmController.updateLead);
-router.patch('/leads/:id/status', requireRole(['admin', 'super-admin', 'sales', 'support']), CrmController.updateLeadStatus);
-
-// Orders endpoints (Protected)
-router.get('/orders', requireRole(['admin', 'super-admin', 'sales', 'support', 'finance']), CrmController.getOrders);
-router.put('/orders/:id', requireRole(['admin', 'super-admin', 'sales', 'support', 'finance']), CrmController.updateOrder);
+router.get('/leads', requireRole('admin', 'sales', 'support'), crm.getLeads);
+router.put('/leads/:id', requireRole('admin', 'sales', 'support'), crm.updateLead);
+router.get('/orders', requireRole('admin', 'sales', 'support', 'finance'), crm.getOrders);
+router.put('/orders/:id', requireRole('admin', 'sales', 'support', 'finance'), crm.updateOrder);
 
 module.exports = router;
