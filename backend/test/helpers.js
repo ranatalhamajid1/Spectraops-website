@@ -33,7 +33,7 @@ async function start(env = {}) {
     const stop = async () => {
         server.closeAllConnections();
         server.close();
-        await new Promise((resolve) => db.db.close(resolve));
+        db.db.close();
         fs.rmSync(dir, { recursive: true, force: true });
     };
     return { base, call, db, login, stop };
