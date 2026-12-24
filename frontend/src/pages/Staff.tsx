@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api, messageOf, refreshSession, setAccessToken, staffApi, type StaffUser } from '../lib/api'
 import { Field } from '../components/Form'
@@ -111,7 +111,7 @@ function Overview() {
           </ul>
           <h2>Tools in the last 30 days</h2>
           {data.tools.length === 0 ? <p>Nobody has used a tool yet.</p> : (
-            <div className="table"><table>
+            <div className="table" role="region" aria-label="Tool use" tabIndex={0}><table>
               <thead><tr><th>Tool</th><th className="number">Runs</th><th className="number">Failed</th></tr></thead>
               <tbody>{data.tools.map((t) => <tr key={t.name}><td>{capital(t.name.replace(/_/g, ' '))}</td><td className="number">{t.runs}</td><td className="number">{t.failed}</td></tr>)}</tbody>
             </table></div>
@@ -154,7 +154,7 @@ function Orders() {
   return (
     <Panel title="Company formation orders" error={error} ready={Boolean(data)}>
       {data?.orders.length === 0 ? <p>No orders yet.</p> : (
-        <div className="table"><table>
+        <div className="table" role="region" aria-label="Orders" tabIndex={0}><table>
           <thead><tr><th>Order</th><th>Client</th><th>Package</th><th className="number">Price</th><th>Payment</th><th>Progress</th><th>Received</th></tr></thead>
           <tbody>
             {data?.orders.map((o) => (
@@ -315,15 +315,32 @@ function Security() {
 }
 
 function Connections() {
-  const { data, error } = useStaff<{ failedEmails: number; connections: { name: string; on: boolean; settings: string }[] }>('/status/connections')
+  const { data, error } = useStaff<{ failedEmails: number; lastProblem: string | null; office: string; connections: { name: string; on: boolean; settings: string }[] }>('/status/connections')
+  const [test, setTest] = useState<{ state: 'idle' | 'sending' | 'sent' | 'failed'; reason?: string }>({ state: 'idle' })
+  const tryEmail = async () => {
+    setTest({ state: 'sending' })
+    try {
+      await staffApi('/status/connections/test-email', 'POST')
+      setTest({ state: 'sent' })
+    } catch (err) {
+      setTest({ state: 'failed', reason: messageOf(err) })
+    }
+  }
   return (
     <Panel title="Connections" error={error} ready={Boolean(data)}>
       <p>Keys are set in the hosting settings and never shown here.</p>
-      {data && data.failedEmails > 0 && <p className="problem">{data.failedEmails} notification {data.failedEmails === 1 ? 'email' : 'emails'} couldn’t be sent. The enquiries themselves are saved.</p>}
-      <div className="table"><table>
+      {data && data.failedEmails > 0 && <p className="problem">{data.failedEmails} notification {data.failedEmails === 1 ? 'email' : 'emails'} couldn’t be sent. The enquiries themselves are saved. The last problem: {data.lastProblem}</p>}
+      <div className="table" role="region" aria-label="Connections" tabIndex={0}><table>
         <thead><tr><th>Service</th><th>State</th><th>Setting</th></tr></thead>
-        <tbody>{data?.connections.map((c) => <tr key={c.name}><td>{c.name}</td><td>{c.on ? 'Connected' : 'Off'}</td><td>{c.settings}</td></tr>)}</tbody>
+        <tbody>{data?.connections.map((c) => <tr key={c.name}><td>{c.name}</td><td>{c.on ? 'Connected' : 'Off'}</td><td>{c.settings.split(/(?<=_)/).map((part) => <Fragment key={part}>{part}<wbr /></Fragment>)}</td></tr>)}</tbody>
       </table></div>
+      {data?.connections[0].on && (
+        <>
+          <button type="button" className="button small" onClick={() => void tryEmail()} disabled={test.state === 'sending'}>{test.state === 'sending' ? 'Sending…' : 'Send a test email'}</button>
+          <p role="status">{test.state === 'sent' && `Sent to ${data.office}. Look in the spam folder too.`}</p>
+          {test.state === 'failed' && <p className="problem" role="alert">{test.reason}</p>}
+        </>
+      )}
     </Panel>
   )
 }

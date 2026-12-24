@@ -1,9 +1,13 @@
+const { randomUUID } = require('node:crypto');
 const nodemailer = require('nodemailer');
 const db = require('../config/database');
 const { escapeHtml } = require('../lib/input');
 
 const OFFICE = process.env.NOTIFY_EMAIL || 'spectraopsofficial@gmail.com';
-const isOn = () => Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
+// Resend's own address works without a domain, but only delivers to the address the Resend account was made with.
+const RESEND_SENDER = 'SpectraOps website <onboarding@resend.dev>';
+const usesResend = () => Boolean(process.env.RESEND_API_KEY);
+const isOn = () => usesResend() || Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
 let transport;
 
 function getTransport() {
@@ -24,7 +28,6 @@ const oneLine = (value) => String(value).replace(/[\r\n]+/g, ' ').slice(0, 200);
 function buildMessage({ subject, rows, replyTo }) {
     const filled = rows.filter(([, value]) => value);
     return {
-        from: { name: 'SpectraOps website', address: process.env.SMTP_USER },
         to: OFFICE,
         replyTo,
         subject: oneLine(subject),
@@ -33,14 +36,58 @@ function buildMessage({ subject, rows, replyTo }) {
     };
 }
 
+class MailProblem extends Error {}
+
+function explain(status, answer) {
+    if (status === 401) return 'Resend didn’t accept the key. Check RESEND_API_KEY.';
+    if (status === 403 && /testing emails/i.test(answer.message)) return `Resend will only deliver to the address its account was made with. Make the account with ${OFFICE}, or verify a domain there and set MAIL_FROM.`;
+    if (/quota/.test(answer.name)) return 'Resend’s limit for now has been reached.';
+    return `Resend answered ${status}: ${oneLine(answer.message || 'no reason given')}`;
+}
+
+// Render's free servers can't open mail ports, so this goes over HTTPS.
+// The same key on each try means a repeat can't arrive twice.
+async function sendWithResend({ to, replyTo, subject, text, html }, pause) {
+    const request = {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+        body: JSON.stringify({ from: process.env.MAIL_FROM || RESEND_SENDER, to: [to], reply_to: replyTo, subject, text, html })
+    };
+    for (let tries = 1; ; tries++) {
+        let problem;
+        try {
+            const response = await fetch('https://api.resend.com/emails', { ...request, signal: AbortSignal.timeout(10000) });
+            if (response.ok) return;
+            const answer = await response.json().catch(() => ({}));
+            problem = explain(response.status, answer);
+            const worthAnother = response.status >= 500 || (response.status === 429 && !/quota/.test(answer.name));
+            if (!worthAnother) throw new MailProblem(problem);
+        } catch (err) {
+            if (err instanceof MailProblem) throw err;
+            problem ||= 'Resend couldn’t be reached.';
+        }
+        if (tries === 3) throw new MailProblem(problem);
+        await new Promise((resolve) => setTimeout(resolve, pause * tries));
+    }
+}
+
+async function send(message, pause = 2000) {
+    if (!isOn()) throw new MailProblem('Email isn’t set up. Add RESEND_API_KEY.');
+    const built = buildMessage(message);
+    if (usesResend()) return sendWithResend(built, pause);
+    await getTransport().sendMail({ ...built, from: { name: 'SpectraOps website', address: process.env.SMTP_USER } });
+}
+
+// For the button on the staff page.
+const sendTest = () => send({ subject: 'Test from the SpectraOps website', rows: [['Result', 'Email notifications work.']] }, 500);
+
 // The enquiry is already saved when this runs, so a mail problem is recorded
 // for staff and never shown to the visitor.
 async function tellOffice(message, type, relatedId) {
     let status = 'sent';
     let problem = null;
     try {
-        if (!isOn()) throw new Error('Email isn’t set up (SMTP_USER and SMTP_PASS).');
-        await getTransport().sendMail(buildMessage(message));
+        await send(message);
     } catch (err) {
         status = 'failed';
         problem = err.message;
@@ -52,4 +99,4 @@ async function tellOffice(message, type, relatedId) {
     ).catch((err) => console.error('Email log failed:', err.message));
 }
 
-module.exports = { buildMessage, isOn, tellOffice };
+module.exports = { OFFICE, buildMessage, isOn, send, sendTest, tellOffice };
