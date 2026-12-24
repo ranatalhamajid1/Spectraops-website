@@ -1,216 +1,69 @@
 const db = require('../config/database');
+const { tellOffice } = require('../services/emailService');
+const { email, oneOf, route, text, webLink } = require('../lib/input');
+const { requireHuman } = require('../lib/humanCheck');
 
-class CareersController {
-    // ===== PUBLIC PORTAL ENDPOINTS =====
+const STATUSES = ['applied', 'reviewing', 'interviewing', 'offered', 'rejected'];
 
-    // Get active job listings
-    async getActiveJobs(req, res) {
-        try {
-            const jobs = await db.all(
-                'SELECT id, title, department, location, employment_type, description, requirements, created_at FROM job_listings WHERE is_active = 1 ORDER BY id DESC'
-            );
-            return res.json({ success: true, jobs });
-        } catch (error) {
-            console.error('getActiveJobs error:', error);
-            return res.status(500).json({ success: false, error: 'Failed to fetch job listings' });
-        }
-    }
+const getOpenJobs = route(async (req, res) => {
+    const jobs = await db.all('SELECT id, title, department, location, employment_type, description, requirements FROM job_listings WHERE is_active = 1 ORDER BY id DESC');
+    res.json({ success: true, jobs });
+});
 
-    // Submit a job application
-    async submitApplication(req, res) {
-        const { jobId, name, email, phone, coverLetter, resumeData, resumeName } = req.body;
+const apply = route(async (req, res) => {
+    const job = await db.get('SELECT id, title FROM job_listings WHERE id = ? AND is_active = 1', [Number(req.body.jobId)]);
+    if (!job) return res.status(404).json({ success: false, error: 'This job has closed.' });
+    const person = {
+        name: text(req.body.name, 'Name', { max: 100, required: true }),
+        email: email(req.body.email),
+        resume: webLink(req.body.resumeUrl, 'CV link', { required: true }),
+        letter: text(req.body.coverLetter, 'Message', { max: 5000 })
+    };
+    await requireHuman(req);
+    const { id } = await db.run(
+        'INSERT INTO job_applications (job_id, name, email, cover_letter, resume_path) VALUES (?, ?, ?, ?, ?)',
+        [job.id, person.name, person.email, person.letter, person.resume]
+    );
+    tellOffice({
+        subject: `${person.name} applied for ${job.title}`,
+        replyTo: person.email,
+        rows: [['Name', person.name], ['Email', person.email], ['CV', person.resume], ['Message', person.letter]]
+    }, 'application', id);
+    res.status(201).json({ success: true, reference: `SO-J${id}` });
+});
 
-        if (!jobId || !name || !email || !resumeName) {
-            return res.status(400).json({ success: false, error: 'Job ID, name, email, and resume are required' });
-        }
+const getAllJobs = route(async (req, res) => {
+    res.json({ success: true, jobs: await db.all('SELECT * FROM job_listings ORDER BY id DESC') });
+});
 
-        try {
-            // Verify job listing exists and is active
-            const job = await db.get('SELECT id FROM job_listings WHERE id = ? AND is_active = 1', [jobId]);
-            if (!job) {
-                return res.status(404).json({ success: false, error: 'Job listing not found or inactive' });
-            }
+const readJob = (body) => [
+    text(body.title, 'Title', { max: 150, required: true }),
+    text(body.department, 'Department', { max: 100, required: true }),
+    text(body.location, 'Location', { max: 100 }) || 'Remote',
+    text(body.employmentType, 'Type', { max: 50 }) || 'Full-time',
+    text(body.description, 'Description', { max: 5000, required: true }),
+    text(body.requirements, 'Requirements', { max: 5000 })
+];
 
-            // Save resume file or path (for simplicity, we'll store local path or base64 metadata)
-            const resumePath = `/uploads/resumes/${Date.now()}_${resumeName.replace(/\s+/g, '_')}`;
+const createJob = route(async (req, res) => {
+    const { id } = await db.run('INSERT INTO job_listings (title, department, location, employment_type, description, requirements) VALUES (?, ?, ?, ?, ?, ?)', readJob(req.body));
+    res.status(201).json({ success: true, id });
+});
 
-            // Save to database
-            const result = await db.run(
-                `INSERT INTO job_applications (job_id, name, email, phone, cover_letter, resume_path, status)
-                 VALUES (?, ?, ?, ?, ?, ?, 'applied')`,
-                [
-                    jobId,
-                    name,
-                    email,
-                    phone || null,
-                    coverLetter || null,
-                    resumePath
-                ]
-            );
+const setJobOpen = route(async (req, res) => {
+    const { changes } = await db.run('UPDATE job_listings SET is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [req.body.open === true ? 1 : 0, Number(req.params.id)]);
+    if (!changes) return res.status(404).json({ success: false, error: 'That job no longer exists.' });
+    res.json({ success: true });
+});
 
-            return res.status(201).json({
-                success: true,
-                message: 'Application submitted successfully',
-                applicationId: result.id
-            });
+const getApplications = route(async (req, res) => {
+    res.json({ success: true, applications: await db.all('SELECT a.*, j.title AS job_title FROM job_applications a JOIN job_listings j ON a.job_id = j.id ORDER BY a.id DESC LIMIT 500') });
+});
 
-        } catch (error) {
-            console.error('submitApplication error:', error);
-            return res.status(500).json({ success: false, error: 'Failed to submit application' });
-        }
-    }
+const updateApplication = route(async (req, res) => {
+    const { changes } = await db.run('UPDATE job_applications SET status = ? WHERE id = ?', [oneOf(req.body.status, 'Status', STATUSES), Number(req.params.id)]);
+    if (!changes) return res.status(404).json({ success: false, error: 'That application no longer exists.' });
+    res.json({ success: true });
+});
 
-    // ===== ADMIN PORTAL ENDPOINTS =====
-
-    // Get all job listings (including inactive, Admin only)
-    async getAllJobs(req, res) {
-        try {
-            const jobs = await db.all('SELECT * FROM job_listings ORDER BY id DESC');
-            return res.json({ success: true, jobs });
-        } catch (error) {
-            console.error('getAllJobs error:', error);
-            return res.status(500).json({ success: false, error: 'Failed to fetch all job listings' });
-        }
-    }
-
-    // Create a new job listing (Admin only)
-    async createJob(req, res) {
-        const { title, department, location, employmentType, description, requirements } = req.body;
-
-        if (!title || !department || !description) {
-            return res.status(400).json({ success: false, error: 'Title, department, and description are required' });
-        }
-
-        try {
-            const result = await db.run(
-                `INSERT INTO job_listings (title, department, location, employment_type, description, requirements, is_active)
-                 VALUES (?, ?, ?, ?, ?, ?, 1)`,
-                [
-                    title,
-                    department,
-                    location || 'Remote',
-                    employmentType || 'Full-time',
-                    description,
-                    requirements || null
-                ]
-            );
-
-            return res.status(201).json({
-                success: true,
-                message: 'Job listing created successfully',
-                jobId: result.id
-            });
-        } catch (error) {
-            console.error('createJob error:', error);
-            return res.status(500).json({ success: false, error: 'Failed to create job listing' });
-        }
-    }
-
-    // Update job listing (Admin only)
-    async updateJob(req, res) {
-        const { id } = req.params;
-        const { title, department, location, employmentType, description, requirements, isActive } = req.body;
-
-        try {
-            const job = await db.get('SELECT * FROM job_listings WHERE id = ?', [id]);
-            if (!job) {
-                return res.status(404).json({ success: false, error: 'Job listing not found' });
-            }
-
-            const updates = [];
-            const params = [];
-
-            if (title) { updates.push('title = ?'); params.push(title); }
-            if (department) { updates.push('department = ?'); params.push(department); }
-            if (location) { updates.push('location = ?'); params.push(location); }
-            if (employmentType) { updates.push('employment_type = ?'); params.push(employmentType); }
-            if (description) { updates.push('description = ?'); params.push(description); }
-            if (requirements) { updates.push('requirements = ?'); params.push(requirements); }
-            if (isActive !== undefined) { updates.push('is_active = ?'); params.push(isActive ? 1 : 0); }
-
-            if (updates.length === 0) {
-                return res.status(400).json({ success: false, error: 'No fields to update' });
-            }
-
-            updates.push('updated_at = CURRENT_TIMESTAMP');
-            params.push(id);
-
-            await db.run(
-                `UPDATE job_listings SET ${updates.join(', ')} WHERE id = ?`,
-                params
-            );
-
-            return res.json({ success: true, message: 'Job listing updated successfully' });
-
-        } catch (error) {
-            console.error('updateJob error:', error);
-            return res.status(500).json({ success: false, error: 'Failed to update job listing' });
-        }
-    }
-
-    // Get list of job applications (Admin/HR only)
-    async getApplications(req, res) {
-        const { jobId, status } = req.query;
-        let query = `
-            SELECT a.*, j.title as job_title, j.department 
-            FROM job_applications a 
-            JOIN job_listings j ON a.job_id = j.id 
-            WHERE 1=1
-        `;
-        const params = [];
-
-        if (jobId) {
-            query += ' AND a.job_id = ?';
-            params.push(jobId);
-        }
-        if (status) {
-            query += ' AND a.status = ?';
-            params.push(status);
-        }
-
-        query += ' ORDER BY a.id DESC';
-
-        try {
-            const applications = await db.all(query, params);
-            return res.json({ success: true, applications });
-        } catch (error) {
-            console.error('getApplications error:', error);
-            return res.status(500).json({ success: false, error: 'Failed to fetch job applications' });
-        }
-    }
-
-    // Update application status (Admin/HR only)
-    async updateApplicationStatus(req, res) {
-        const { id } = req.params;
-        const { status } = req.body;
-
-        if (!status) {
-            return res.status(400).json({ success: false, error: 'Status is required' });
-        }
-
-        const validStatuses = ['applied', 'reviewing', 'interviewing', 'offered', 'rejected'];
-        if (!validStatuses.includes(status)) {
-            return res.status(400).json({ success: false, error: 'Invalid status value' });
-        }
-
-        try {
-            const application = await db.get('SELECT * FROM job_applications WHERE id = ?', [id]);
-            if (!application) {
-                return res.status(404).json({ success: false, error: 'Application not found' });
-            }
-
-            await db.run(
-                'UPDATE job_applications SET status = ? WHERE id = ?',
-                [status, id]
-            );
-
-            return res.json({ success: true, message: 'Application status updated' });
-
-        } catch (error) {
-            console.error('updateApplicationStatus error:', error);
-            return res.status(500).json({ success: false, error: 'Failed to update application status' });
-        }
-    }
-}
-
-module.exports = new CareersController();
+module.exports = { apply, createJob, getAllJobs, getApplications, getOpenJobs, setJobOpen, updateApplication };

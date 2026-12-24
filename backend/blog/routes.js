@@ -1,19 +1,15 @@
 const express = require('express');
-const BlogController = require('./controller');
+const blog = require('./controller');
 const { authenticateToken, requireRole } = require('../auth/middleware');
 
 const router = express.Router();
+const staff = [authenticateToken, requireRole('admin', 'content_manager')];
 
-// Public routes (for blog readers)
-router.get('/', BlogController.getPublishedPosts);
-router.get('/post/:slug', BlogController.getPostBySlug);
-
-// Protected routes (for Editors / Content Managers / Administrators)
-const editorRoles = ['admin', 'super-admin', 'content-manager'];
-
-router.get('/admin', authenticateToken, requireRole(editorRoles), BlogController.getAllPosts);
-router.post('/admin', authenticateToken, requireRole(editorRoles), BlogController.createPost);
-router.put('/admin/:id', authenticateToken, requireRole(editorRoles), BlogController.updatePost);
-router.delete('/admin/:id', authenticateToken, requireRole(editorRoles), BlogController.deletePost);
+router.get('/', blog.getPublished);
+router.get('/post/:slug', blog.getPost);
+router.get('/admin', staff, blog.getAll);
+router.post('/admin', staff, blog.createPost);
+router.put('/admin/:id', staff, blog.updatePost);
+router.delete('/admin/:id', staff, blog.deletePost);
 
 module.exports = router;

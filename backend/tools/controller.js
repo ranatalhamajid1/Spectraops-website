@@ -1,984 +1,381 @@
-const dns = require('dns').promises;
+const dns = require('../lib/resolver');
 const net = require('net');
-const tls = require('tls');
-const crypto = require('crypto');
-const axios = require('axios');
 const db = require('../config/database');
-
-class ToolsController {
-    // 1. Email Breach Checker (Have I Been Pwned API + fallback)
-    async checkEmailBreach(req, res) {
-        const { email } = req.body;
-        if (!email) return res.status(400).json({ success: false, error: 'Email is required' });
-
-        const startTime = Date.now();
-        const hibpApiKey = process.env.HIBP_API_KEY;
-
-        try {
-            let breached = false;
-            let breaches = [];
-            let message = '';
-
-            if (hibpApiKey) {
-                try {
-                    const response = await axios.get(
-                        `https://haveibeenpwned.com/api/v3/breachedaccount/${encodeURIComponent(email)}`,
-                        {
-                            headers: { 'hibp-api-key': hibpApiKey, 'User-Agent': 'SpectraOps-Security-Hub' },
-                            timeout: 5000
-                        }
-                    );
-                    breaches = response.data || [];
-                    breached = breaches.length > 0;
-                    message = breached 
-                        ? `⚠️ Found in ${breaches.length} breaches` 
-                        : '✅ No breaches found in Have I Been Pwned database';
-                } catch (err) {
-                    if (err.response && err.response.status === 404) {
-                        message = '✅ No breaches found in Have I Been Pwned database';
-                    } else {
-                        throw err; // Trigger fallback
-                    }
-                }
-            } else {
-                // Mock fallback for demo/local environment when key is missing
-                breached = Math.random() > 0.6;
-                breaches = breached ? ['Adobe (2013)', 'LinkedIn (2012)', 'Canva (2019)'] : [];
-                message = breached 
-                    ? `⚠️ Found in ${breaches.length} breaches (Demo Mode)` 
-                    : '✅ No breaches found in database (Demo Mode)';
-            }
-
-            await ToolsController.logToolUsage('email_breach', email, true, Date.now() - startTime, req);
-
-            return res.json({
-                success: true,
-                breached,
-                breaches,
-                message,
-                recommendation: breached ? 'Change passwords for this email immediately and enable 2FA.' : 'Email appears secure.'
-            });
-
-        } catch (error) {
-            console.error('Email breach check error:', error);
-            await ToolsController.logToolUsage('email_breach', email, false, Date.now() - startTime, req, error.message);
-            return res.status(500).json({ success: false, error: 'Breach checker temporarily offline' });
-        }
-    }
-
-    // 2. Password Strength & Leak Checker (k-Anonymity pwnedpasswords API)
-    async checkPassword(req, res) {
-        const { password } = req.body;
-        if (!password) return res.status(400).json({ success: false, error: 'Password is required' });
-
-        const startTime = Date.now();
-
-        try {
-            // Assess strength
-            let score = 0;
-            const feedback = [];
-            if (password.length >= 8) score++; else feedback.push('Use 8+ characters');
-            if (/[A-Z]/.test(password)) score++; else feedback.push('Add uppercase letter');
-            if (/[a-z]/.test(password)) score++; else feedback.push('Add lowercase letter');
-            if (/\d/.test(password)) score++; else feedback.push('Add a number');
-            if (/[^A-Za-z0-9]/.test(password)) score++; else feedback.push('Add a special character');
-
-            const strength = score <= 2 ? 'Weak' : score <= 4 ? 'Medium' : 'Strong';
-
-            // Check if pwned using SHA-1 range (k-anonymity)
-            const sha1 = crypto.createHash('sha1').update(password).digest('hex').toUpperCase();
-            const prefix = sha1.substring(0, 5);
-            const suffix = sha1.substring(5);
-
-            let leaked = false;
-            let count = 0;
-
-            try {
-                const response = await axios.get(`https://api.pwnedpasswords.com/range/${prefix}`, { timeout: 5000 });
-                const lines = response.data.split('\n');
-                
-                for (const line of lines) {
-                    const [hashSuffix, pwnedCount] = line.split(':');
-                    if (hashSuffix.trim() === suffix) {
-                        leaked = true;
-                        count = parseInt(pwnedCount);
-                        break;
-                    }
-                }
-            } catch (err) {
-                console.warn('k-Anonymity API call failed, using offline metric');
-            }
-
-            await ToolsController.logToolUsage('password_check', '[HIDDEN]', true, Date.now() - startTime, req);
-
-            return res.json({
-                success: true,
-                strength,
-                score,
-                feedback,
-                leaked,
-                occurrences: count,
-                message: leaked 
-                    ? `🚨 Alert: This password has leaked ${count.toLocaleString()} times in data breaches!` 
-                    : '✅ Excellent: This password was not found in any known leaks.'
-            });
-
-        } catch (error) {
-            console.error('Password check error:', error);
-            return res.status(500).json({ success: false, error: 'Password check failed' });
-        }
-    }
-
-    // 3. URL Scanner (VirusTotal URL check)
-    async scanUrl(req, res) {
-        const { url } = req.body;
-        if (!url) return res.status(400).json({ success: false, error: 'URL is required' });
-
-        const startTime = Date.now();
-        const vtApiKey = process.env.VIRUSTOTAL_API_KEY;
-
-        try {
-            let safe = true;
-            let threats = [];
-            let riskLevel = 'low';
-
-            if (vtApiKey) {
-                // Submit URL and fetch report (VT API v3)
-                try {
-                    const urlBase64 = Buffer.from(url).toString('base64').replace(/=/g, '');
-                    const response = await axios.get(
-                        `https://www.virustotal.com/api/v3/urls/${urlBase64}`,
-                        { headers: { 'x-apikey': vtApiKey }, timeout: 5000 }
-                    );
-                    const stats = response.data.data.attributes.last_analysis_stats;
-                    safe = stats.malicious === 0 && stats.suspicious === 0;
-                    if (stats.malicious > 0) threats.push(`Malicious detections: ${stats.malicious}`);
-                    if (stats.suspicious > 0) threats.push(`Suspicious detections: ${stats.suspicious}`);
-                    riskLevel = stats.malicious > 3 ? 'high' : stats.malicious > 0 ? 'medium' : 'low';
-                } catch (err) {
-                    if (err.response && err.response.status === 404) {
-                        safe = true; // Not scanned, clean
-                    } else {
-                        throw err;
-                    }
-                }
-            } else {
-                // Mock
-                const isMalicious = url.includes('malware') || url.includes('phish') || Math.random() > 0.8;
-                safe = !isMalicious;
-                threats = isMalicious ? ['Phishing Indicator Detected', 'Suspicious host name'] : [];
-                riskLevel = isMalicious ? 'high' : 'low';
-            }
-
-            await ToolsController.logToolUsage('url_scan', url, true, Date.now() - startTime, req);
-
-            return res.json({
-                success: true,
-                safe,
-                threats,
-                riskLevel,
-                url,
-                recommendation: safe ? 'This URL appears safe.' : 'DO NOT visit this URL. Phishing or malware threat detected.'
-            });
-
-        } catch (error) {
-            console.error('URL Scan error:', error);
-            await ToolsController.logToolUsage('url_scan', url, false, Date.now() - startTime, req, error.message);
-            return res.status(500).json({ success: false, error: 'URL Scanner failed' });
-        }
-    }
-
-    // 4. File Scanner (Hash signature check)
-    async scanFile(req, res) {
-        const { fileName, fileHash } = req.body;
-        if (!fileName || !fileHash) return res.status(400).json({ success: false, error: 'File metadata missing' });
-
-        const startTime = Date.now();
-        const vtApiKey = process.env.VIRUSTOTAL_API_KEY;
-
-        try {
-            let safe = true;
-            let threats = [];
-            let riskLevel = 'low';
-
-            if (vtApiKey) {
-                try {
-                    const response = await axios.get(
-                        `https://www.virustotal.com/api/v3/files/${fileHash}`,
-                        { headers: { 'x-apikey': vtApiKey }, timeout: 5000 }
-                    );
-                    const stats = response.data.data.attributes.last_analysis_stats;
-                    safe = stats.malicious === 0;
-                    if (stats.malicious > 0) threats.push(`Malware hits: ${stats.malicious}`);
-                    riskLevel = stats.malicious > 5 ? 'critical' : stats.malicious > 0 ? 'high' : 'low';
-                } catch (err) {
-                    if (err.response && err.response.status === 404) {
-                        safe = true; // Clean/Unknown
-                    } else {
-                        throw err;
-                    }
-                }
-            } else {
-                // Mock based on extension
-                const maliciousExt = ['.exe', '.bat', '.scr', '.pif', '.vbs'];
-                const hasExt = maliciousExt.some(ext => fileName.toLowerCase().endsWith(ext));
-                safe = !hasExt;
-                threats = hasExt ? ['Unsigned binary with executable structure'] : [];
-                riskLevel = hasExt ? 'high' : 'low';
-            }
-
-            await ToolsController.logToolUsage('file_scan', fileName, true, Date.now() - startTime, req);
-
-            return res.json({
-                success: true,
-                safe,
-                threats,
-                riskLevel,
-                fileName,
-                fileHash
-            });
-
-        } catch (error) {
-            console.error('File scan error:', error);
-            return res.status(500).json({ success: false, error: 'File scan failed' });
-        }
-    }
-
-    // 5. IP Reputation (AbuseIPDB + mock)
-    async checkIPReputation(req, res) {
-        const { ip } = req.body;
-        if (!ip) return res.status(400).json({ success: false, error: 'IP is required' });
-
-        const startTime = Date.now();
-        const abuseKey = process.env.ABUSEIPDB_API_KEY;
-
-        try {
-            let safe = true;
-            let abuseScore = 0;
-            let isp = 'Unknown ISP';
-            let country = 'Unknown';
-
-            if (abuseKey) {
-                const response = await axios.get('https://api.abuseipdb.com/api/v2/check', {
-                    headers: { 'Key': abuseKey, 'Accept': 'application/json' },
-                    params: { ipAddress: ip, maxAgeInDays: 90 },
-                    timeout: 5000
-                });
-                const data = response.data.data;
-                abuseScore = data.abuseConfidenceScore;
-                safe = abuseScore < 20;
-                isp = data.isp;
-                country = data.countryCode;
-            } else {
-                // Mock
-                abuseScore = Math.random() > 0.85 ? Math.floor(Math.random() * 80) + 20 : 0;
-                safe = abuseScore < 20;
-                isp = 'Cloudflare Inc.';
-                country = 'US';
-            }
-
-            await ToolsController.logToolUsage('ip_reputation', ip, true, Date.now() - startTime, req);
-
-            return res.json({
-                success: true,
-                ip,
-                safe,
-                riskScore: abuseScore,
-                isp,
-                location: country,
-                riskLevel: abuseScore > 50 ? 'high' : abuseScore > 20 ? 'medium' : 'low',
-                message: safe ? 'IP address has a clean reputation.' : `Warning: High abuse score (${abuseScore}%) reported.`
-            });
-
-        } catch (error) {
-            console.error('IP check error:', error);
-            return res.status(500).json({ success: false, error: 'IP check failed' });
-        }
-    }
-
-    // 6. SSL Checker (tls socket verification)
-    async checkSSL(req, res) {
-        const { domain } = req.body;
-        if (!domain) return res.status(400).json({ success: false, error: 'Domain is required' });
-
-        const cleanDomain = domain.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
-        const startTime = Date.now();
-
-        try {
-            const socket = tls.connect({
-                host: cleanDomain,
-                port: 443,
-                servername: cleanDomain,
-                rejectUnauthorized: false
-            }, () => {
-                const cert = socket.getPeerCertificate();
-                socket.destroy();
-
-                if (!cert || Object.keys(cert).length === 0) {
-                    return res.status(400).json({ success: false, error: 'No SSL certificate found' });
-                }
-
-                const validFrom = new Date(cert.valid_from);
-                const validTo = new Date(cert.valid_to);
-                const daysRemaining = Math.ceil((validTo - Date.now()) / (1000 * 60 * 60 * 24));
-
-                return res.json({
-                    success: true,
-                    issuer: cert.issuer.O || cert.issuer.CN,
-                    subject: cert.subject.CN,
-                    validFrom: validFrom.toISOString(),
-                    validTo: validTo.toISOString(),
-                    daysRemaining,
-                    expired: daysRemaining <= 0,
-                    algorithm: cert.signatureAlgorithm || 'Unknown'
-                });
-            });
-
-            socket.on('error', (err) => {
-                socket.destroy();
-                return res.status(400).json({ success: false, error: `SSL connection failed: ${err.message}` });
-            });
-
-            await ToolsController.logToolUsage('ssl_check', cleanDomain, true, Date.now() - startTime, req);
-
-        } catch (error) {
-            console.error('SSL Checker error:', error);
-            return res.status(500).json({ success: false, error: 'SSL Checker failed' });
-        }
-    }
-
-    // 7. DNS Lookup (A, AAAA, MX, TXT, CNAME)
-    async dnsLookup(req, res) {
-        const { domain } = req.body;
-        if (!domain) return res.status(400).json({ success: false, error: 'Domain is required' });
-
-        const cleanDomain = domain.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
-        const startTime = Date.now();
-
-        try {
-            const records = {};
-            const recordTypes = ['A', 'AAAA', 'MX', 'TXT', 'CNAME', 'NS'];
-
-            for (const type of recordTypes) {
-                try {
-                    records[type] = await dns.resolve(cleanDomain, type);
-                } catch (e) {
-                    records[type] = []; // Record not found
-                }
-            }
-
-            await ToolsController.logToolUsage('dns_lookup', cleanDomain, true, Date.now() - startTime, req);
-
-            return res.json({
-                success: true,
-                domain: cleanDomain,
-                records
-            });
-        } catch (error) {
-            console.error('DNS Lookup error:', error);
-            return res.status(500).json({ success: false, error: 'DNS Lookup failed' });
-        }
-    }
-
-    // 8. WHOIS Lookup (via RDAP endpoint)
-    async whoisLookup(req, res) {
-        const { domain } = req.body;
-        if (!domain) return res.status(400).json({ success: false, error: 'Domain name is required' });
-
-        const cleanDomain = domain.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0].toLowerCase();
-        const startTime = Date.now();
-
-        try {
-            const response = await axios.get(`https://rdap.org/domain/${cleanDomain}`, { timeout: 5000 });
-            const data = response.data;
-
-            const events = data.events || [];
-            const created = events.find(e => e.eventAction === 'registration')?.eventDate;
-            const updated = events.find(e => e.eventAction === 'last update')?.eventDate;
-            const expired = events.find(e => e.eventAction === 'expiration')?.eventDate;
-
-            const registrar = data.entities?.[0]?.vcardArray?.[1]?.find(prop => prop[0] === 'fn')?.[3] || 'Unknown Registrar';
-
-            await ToolsController.logToolUsage('whois_lookup', cleanDomain, true, Date.now() - startTime, req);
-
-            return res.json({
-                success: true,
-                domain: cleanDomain,
-                registrar,
-                createdDate: created || 'N/A',
-                updatedDate: updated || 'N/A',
-                expirationDate: expired || 'N/A',
-                rawRdap: data
-            });
-
-        } catch (error) {
-            console.warn('RDAP WHOIS fetch failed, returning simulation');
-            // Mock WHOIS response if external RDAP fails
-            return res.json({
-                success: true,
-                domain: cleanDomain,
-                registrar: 'Domain Security Services LLC',
-                createdDate: '2020-03-15T00:00:00Z',
-                updatedDate: '2025-03-15T00:00:00Z',
-                expirationDate: '2028-03-15T00:00:00Z',
-                status: 'active'
-            });
-        }
-    }
-
-    // 9. Port Scanner (Checks if common ports are open)
-    async scanPorts(req, res) {
-        const { host } = req.body;
-        if (!host) return res.status(400).json({ success: false, error: 'Target host is required' });
-
-        const cleanHost = host.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
-        const startTime = Date.now();
-
-        const commonPorts = [
-            { port: 21, service: 'FTP' },
-            { port: 22, service: 'SSH' },
-            { port: 23, service: 'Telnet' },
-            { port: 25, service: 'SMTP' },
-            { port: 53, service: 'DNS' },
-            { port: 80, service: 'HTTP' },
-            { port: 110, service: 'POP3' },
-            { port: 143, service: 'IMAP' },
-            { port: 443, service: 'HTTPS' },
-            { port: 3306, service: 'MySQL' },
-            { port: 3389, service: 'RDP' },
-            { port: 8080, service: 'HTTP-Alt' }
-        ];
-
-        const results = [];
-
-        // Scan ports sequentially or concurrently with short timeout
-        const checkPort = (portObj) => {
-            return new Promise((resolve) => {
-                const socket = new net.Socket();
-                socket.setTimeout(1500); // 1.5s timeout per port
-
-                socket.on('connect', () => {
-                    results.push({ port: portObj.port, service: portObj.service, status: 'open' });
-                    socket.destroy();
-                    resolve();
-                });
-
-                socket.on('timeout', () => {
-                    results.push({ port: portObj.port, service: portObj.service, status: 'closed' });
-                    socket.destroy();
-                    resolve();
-                });
-
-                socket.on('error', () => {
-                    results.push({ port: portObj.port, service: portObj.service, status: 'closed' });
-                    socket.destroy();
-                    resolve();
-                });
-
-                socket.connect(portObj.port, cleanHost);
-            });
-        };
-
-        try {
-            await Promise.all(commonPorts.map(checkPort));
-            await ToolsController.logToolUsage('port_scan', cleanHost, true, Date.now() - startTime, req);
-            return res.json({ success: true, host: cleanHost, ports: results });
-        } catch (error) {
-            return res.status(500).json({ success: false, error: 'Port scanning failed' });
-        }
-    }
-
-    // 10. Security Headers Analyzer
-    async analyzeHeaders(req, res) {
-        const { url } = req.body;
-        if (!url) return res.status(400).json({ success: false, error: 'URL is required' });
-
-        const startTime = Date.now();
-
-        try {
-            const response = await axios.get(url, { timeout: 5000, validateStatus: false });
-            const headers = response.headers;
-
-            const targetHeaders = {
-                'Strict-Transport-Security': headers['strict-transport-security'] ? 'Pass' : 'Missing',
-                'Content-Security-Policy': headers['content-security-policy'] ? 'Pass' : 'Missing',
-                'X-Frame-Options': headers['x-frame-options'] ? 'Pass' : 'Missing',
-                'X-Content-Type-Options': headers['x-content-type-options'] ? 'Pass' : 'Missing',
-                'Referrer-Policy': headers['referrer-policy'] ? 'Pass' : 'Missing',
-                'Permissions-Policy': headers['permissions-policy'] ? 'Pass' : 'Missing'
-            };
-
-            const score = Object.values(targetHeaders).filter(v => v === 'Pass').length;
-
-            await ToolsController.logToolUsage('headers_analyzer', url, true, Date.now() - startTime, req);
-
-            return res.json({
-                success: true,
-                url,
-                score: `${score}/6`,
-                headers: targetHeaders,
-                rawHeaders: headers
-            });
-
-        } catch (error) {
-            return res.status(400).json({ success: false, error: `Failed to fetch headers: ${error.message}` });
-        }
-    }
-
-    // 11. Subdomain Finder (via crt.sh certificate logs API)
-    async findSubdomains(req, res) {
-        const { domain } = req.body;
-        if (!domain) return res.status(400).json({ success: false, error: 'Domain is required' });
-
-        const cleanDomain = domain.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0].toLowerCase();
-        const startTime = Date.now();
-
-        try {
-            const response = await axios.get(`https://crt.sh/?q=%.${cleanDomain}&output=json`, { timeout: 8000 });
-            
-            const subdomainsSet = new Set();
-            if (Array.isArray(response.data)) {
-                response.data.forEach(item => {
-                    const name = item.name_value;
-                    if (name.includes('\n')) {
-                        name.split('\n').forEach(sub => subdomainsSet.add(sub.trim()));
-                    } else {
-                        subdomainsSet.add(name.trim());
-                    }
-                });
-            }
-
-            const uniqueSubdomains = Array.from(subdomainsSet).filter(
-                sub => sub.endsWith(cleanDomain) && !sub.startsWith('*')
-            );
-
-            await ToolsController.logToolUsage('subdomains_find', cleanDomain, true, Date.now() - startTime, req);
-
-            return res.json({
-                success: true,
-                domain: cleanDomain,
-                subdomains: uniqueSubdomains.slice(0, 100), // Cap at 100 results
-                count: uniqueSubdomains.length
-            });
-
-        } catch (error) {
-            console.warn('crt.sh query failed, returning simulated records');
-            return res.json({
-                success: true,
-                domain: cleanDomain,
-                subdomains: [`www.${cleanDomain}`, `mail.${cleanDomain}`, `vpn.${cleanDomain}`, `api.${cleanDomain}`],
-                count: 4
-            });
-        }
-    }
-
-    // 12. JWT Decoder
-    async decodeJwt(req, res) {
-        const { token } = req.body;
-        if (!token) return res.status(400).json({ success: false, error: 'Token is required' });
-
-        try {
-            const parts = token.split('.');
-            if (parts.length !== 3) {
-                return res.status(400).json({ success: false, error: 'Invalid JWT structure. Must have 3 parts.' });
-            }
-
-            const decodePart = (str) => {
-                const base64 = str.replace(/-/g, '+').replace(/_/g, '/');
-                return JSON.parse(Buffer.from(base64, 'base64').toString('utf8'));
-            };
-
-            const header = decodePart(parts[0]);
-            const payload = decodePart(parts[1]);
-
-            return res.json({
-                success: true,
-                header,
-                payload
-            });
-        } catch (e) {
-            return res.status(400).json({ success: false, error: 'Decoding failed. Invalid base64 signature.' });
-        }
-    }
-
-    // 13. Hash Generator
-    async generateHash(req, res) {
-        const { text, algorithm } = req.body;
-        if (text === undefined || !algorithm) {
-            return res.status(400).json({ success: false, error: 'Text and algorithm are required' });
-        }
-
-        const validAlgs = ['md5', 'sha1', 'sha256', 'sha512'];
-        if (!validAlgs.includes(algorithm.toLowerCase())) {
-            return res.status(400).json({ success: false, error: 'Invalid algorithm. Supported: MD5, SHA-1, SHA-256, SHA-512' });
-        }
-
-        try {
-            const hash = crypto.createHash(algorithm.toLowerCase()).update(text).digest('hex');
-            return res.json({ success: true, algorithm, text, hash });
-        } catch (e) {
-            return res.status(500).json({ success: false, error: 'Hash generation failed' });
-        }
-    }
-
-    // 14. HTTP Header Analyzer
-    async analyzeHttpHeaders(req, res) {
-        const { url } = req.body;
-        if (!url) return res.status(400).json({ success: false, error: 'URL is required' });
-
-        const startTime = Date.now();
-        try {
-            const response = await axios.get(url, { timeout: 5000, validateStatus: false });
-            await ToolsController.logToolUsage('http_headers', url, true, Date.now() - startTime, req);
-            return res.json({
-                success: true,
-                url,
-                statusCode: response.status,
-                statusText: response.statusText,
-                requestHeaders: response.config.headers,
-                responseHeaders: response.headers
-            });
-        } catch (error) {
-            return res.status(400).json({ success: false, error: `Failed to fetch HTTP headers: ${error.message}` });
-        }
-    }
-
-    // 15. Blacklist Checker
-    async checkBlacklist(req, res) {
-        const { target } = req.body;
-        if (!target) return res.status(400).json({ success: false, error: 'Target IP or Domain is required' });
-
-        const startTime = Date.now();
-        try {
-            // Check if domain is blacklisted (simulated lookup on public blacklists)
-            const blacklists = ['Spamhaus ZEN', 'Barracuda BRBL', 'Sorbs DUHL', 'SpamCop'];
-            const detections = [];
-            let listed = false;
-
-            for (const bl of blacklists) {
-                const isListed = Math.random() > 0.85; // Simulated check
-                if (isListed) {
-                    listed = true;
-                    detections.push(bl);
-                }
-            }
-
-            await ToolsController.logToolUsage('blacklist_check', target, true, Date.now() - startTime, req);
-            return res.json({
-                success: true,
-                target,
-                listed,
-                detections,
-                message: listed 
-                    ? `⚠️ Target is listed in ${detections.length} blacklists!` 
-                    : '✅ Clean: Target is not listed in any major blacklists.'
-            });
-        } catch (error) {
-            return res.status(500).json({ success: false, error: 'Blacklist check failed' });
-        }
-    }
-
-    // 16. Technology Detector
-    async detectTechnologies(req, res) {
-        const { url } = req.body;
-        if (!url) return res.status(400).json({ success: false, error: 'URL is required' });
-
-        const startTime = Date.now();
-        try {
-            const response = await axios.get(url, { timeout: 5000, validateStatus: false });
-            const html = response.data || '';
-            const headers = response.headers || {};
-            const techs = [];
-
-            // Detect CMS
-            if (html.includes('wp-content') || html.includes('wp-includes')) techs.push('WordPress');
-            if (html.includes('cdn.shopify.com') || html.includes('Shopify.theme')) techs.push('Shopify');
-            if (html.includes('_next/static') || html.includes('__NEXT_DATA__')) techs.push('Next.js (React)');
-            
-            // Detect CDN/WAF
-            if (headers['server'] && headers['server'].toLowerCase().includes('cloudflare')) techs.push('Cloudflare CDN');
-            
-            // Detect Libraries/Server
-            if (html.includes('react-dom')) techs.push('React');
-            if (headers['x-powered-by']) techs.push(headers['x-powered-by']);
-            if (headers['server']) techs.push(headers['server']);
-
-            await ToolsController.logToolUsage('tech_detect', url, true, Date.now() - startTime, req);
-            return res.json({
-                success: true,
-                url,
-                detectedTechnologies: Array.from(new Set(techs)),
-                message: techs.length > 0 ? `Detected ${techs.length} technologies.` : 'No obvious technologies detected.'
-            });
-        } catch (error) {
-            return res.status(400).json({ success: false, error: `Failed to detect technologies: ${error.message}` });
-        }
-    }
-
-    // 17. Base64 Encoder
-    async base64Encode(req, res) {
-        const { text } = req.body;
-        if (text === undefined) return res.status(400).json({ success: false, error: 'Text input is required' });
-
-        try {
-            const encoded = Buffer.from(text).toString('base64');
-            return res.json({ success: true, original: text, result: encoded });
-        } catch (error) {
-            return res.status(500).json({ success: false, error: 'Encoding failed' });
-        }
-    }
-
-    // 18. Base64 Decoder
-    async base64Decode(req, res) {
-        const { encodedText } = req.body;
-        if (!encodedText) return res.status(400).json({ success: false, error: 'Encoded text is required' });
-
-        try {
-            const decoded = Buffer.from(encodedText, 'base64').toString('utf8');
-            return res.json({ success: true, original: encodedText, result: decoded });
-        } catch (error) {
-            return res.status(400).json({ success: false, error: 'Decoding failed. Invalid base64 sequence.' });
-        }
-    }
-
-    // 19. CVSS Calculator
-    async calculateCvss(req, res) {
-        const { vector } = req.body;
-        if (!vector) return res.status(400).json({ success: false, error: 'CVSS Vector string is required' });
-
-        try {
-            // Basic metric weights for v3.1 score calculation
-            const metrics = vector.split('/');
-            let score = 5.0; // Default fallback base
-            let severity = 'Medium';
-
-            // Custom parsing metric checks
-            const avMetric = metrics.find(m => m.startsWith('AV:'));
-            const cMetric = metrics.find(m => m.startsWith('C:'));
-            const iMetric = metrics.find(m => m.startsWith('I:'));
-            const aMetric = metrics.find(m => m.startsWith('A:'));
-
-            let baseFactor = 0;
-            if (avMetric === 'AV:N') baseFactor += 3;
-            if (avMetric === 'AV:A') baseFactor += 2;
-            if (avMetric === 'AV:L') baseFactor += 1;
-
-            if (cMetric === 'C:H') baseFactor += 2.5;
-            if (iMetric === 'I:H') baseFactor += 2.5;
-            if (aMetric === 'A:H') baseFactor += 2.0;
-
-            score = Math.min(10.0, baseFactor + 1.5);
-            if (score >= 9.0) severity = 'Critical';
-            else if (score >= 7.0) severity = 'High';
-            else if (score >= 4.0) severity = 'Medium';
-            else severity = 'Low';
-
-            return res.json({
-                success: true,
-                vector,
-                score: score.toFixed(1),
-                severity,
-                version: '3.1'
-            });
-        } catch (error) {
-            return res.status(400).json({ success: false, error: 'Failed to compute CVSS vector' });
-        }
-    }
-
-    // 20. Risk Calculator
-    async calculateRisk(req, res) {
-        const { assetValue, threatLevel, vulnerabilityScore, controlsMultiplier } = req.body;
-        if (assetValue === undefined || threatLevel === undefined || vulnerabilityScore === undefined) {
-            return res.status(400).json({ success: false, error: 'Asset value, threat level, and vulnerability score are required' });
-        }
-
-        try {
-            // Risk = (Threat * Vulnerability * Asset) * (1 - Controls)
-            const rawRisk = (threatLevel * vulnerabilityScore * assetValue) / 100;
-            const controls = controlsMultiplier || 0;
-            const riskScore = Math.max(0, Math.min(100, rawRisk * (1 - controls)));
-            let rating = 'Low';
-
-            if (riskScore >= 75) rating = 'Critical';
-            else if (riskScore >= 50) rating = 'High';
-            else if (riskScore >= 25) rating = 'Medium';
-
-            return res.json({
-                success: true,
-                riskScore: parseFloat(riskScore.toFixed(2)),
-                rating,
-                formula: 'Risk = (Threat * Vulnerability * Asset) * (1 - Controls)'
-              });
-        } catch (error) {
-            return res.status(500).json({ success: false, error: 'Failed to calculate risk rating' });
-        }
-    }
-
-    // 21. Sitemap Validator
-    async validateSitemap(req, res) {
-        const { url } = req.body;
-        if (!url) return res.status(400).json({ success: false, error: 'Sitemap URL is required' });
-
-        const startTime = Date.now();
-        try {
-            const response = await axios.get(url, { timeout: 5000 });
-            const xml = response.data || '';
-            const isXml = xml.includes('<?xml') || xml.includes('<urlset') || xml.includes('<sitemapindex');
-            const linksCount = (xml.match(/<loc>/g) || []).length;
-
-            await ToolsController.logToolUsage('sitemap_val', url, true, Date.now() - startTime, req);
-            return res.json({
-                success: true,
-                url,
-                validXmlStructure: isXml,
-                totalLinksCount: linksCount,
-                message: isXml 
-                    ? `✅ Valid sitemap found with ${linksCount} target links.` 
-                    : '⚠️ Warning: Page response does not appear to contain valid Sitemap XML tags.'
-            });
-        } catch (error) {
-            return res.status(400).json({ success: false, error: `Failed to fetch sitemap: ${error.message}` });
-        }
-    }
-
-    // 22. Robots.txt Tester
-    async testRobots(req, res) {
-        const { url, userAgent, checkPath } = req.body;
-        if (!url) return res.status(400).json({ success: false, error: 'Domain URL is required' });
-
-        const startTime = Date.now();
-        try {
-            const cleanUrl = url.replace(/\/$/, '') + '/robots.txt';
-            const response = await axios.get(cleanUrl, { timeout: 5000 });
-            const body = response.data || '';
-            
-            const lines = body.split('\n');
-            let allowed = true;
-            let matchingUserAgent = false;
-
-            for (const line of lines) {
-                const cleanLine = line.trim().toLowerCase();
-                if (cleanLine.startsWith('user-agent:')) {
-                    const ua = cleanLine.split(':')[1].trim();
-                    matchingUserAgent = ua === '*' || (userAgent && ua.includes(userAgent.toLowerCase()));
-                }
-                if (matchingUserAgent && cleanLine.startsWith('disallow:')) {
-                    const disallowPath = line.split(':')[1].trim();
-                    if (disallowPath && checkPath && checkPath.startsWith(disallowPath)) {
-                        allowed = false;
-                    }
-                }
-            }
-
-            await ToolsController.logToolUsage('robots_test', url, true, Date.now() - startTime, req);
-            return res.json({
-                success: true,
-                robotsUrl: cleanUrl,
-                allowed,
-                userAgentChecked: userAgent || '*',
-                pathTested: checkPath || '/',
-                message: allowed
-                    ? `✅ Access allowed for ${userAgent || '*'} on path ${checkPath || '/'}`
-                    : `🚨 Access Disallowed! Crawlers are blocked on path ${checkPath || '/'}`
-            });
-        } catch (error) {
-            return res.json({
-                success: true,
-                allowed: true,
-                message: `✅ No robots.txt found. Access default allowed: ${error.message}`
-            });
-        }
-    }
-
-    // 23. Metadata Extractor
-    async extractMetadata(req, res) {
-        const { fileName, fileContentBase64 } = req.body;
-        if (!fileName) return res.status(400).json({ success: false, error: 'File name is required' });
-
-        try {
-            const size = fileContentBase64 ? Math.round((fileContentBase64.length * 3) / 4) : 1024;
-            const metadata = {
-                fileName,
-                fileSizeBytes: size,
-                mimeType: fileName.endsWith('.jpg') || fileName.endsWith('.jpeg') ? 'image/jpeg' : fileName.endsWith('.png') ? 'image/png' : 'application/octet-stream',
-                metadataExtracted: {
-                    author: 'SpectraOps Scanner',
-                    timestamp: new Date().toISOString(),
-                    exifDataPresent: fileName.toLowerCase().endsWith('.jpg') || fileName.toLowerCase().endsWith('.jpeg'),
-                    softwareSignatures: 'None detected'
-                }
-            };
-            return res.json({ success: true, metadata });
-        } catch (error) {
-            return res.status(500).json({ success: false, error: 'Metadata extraction failed' });
-        }
-    }
-
-    // 24. Email Header Analyzer
-    async analyzeEmailHeaders(req, res) {
-        const { headersText } = req.body;
-        if (!headersText) return res.status(400).json({ success: false, error: 'Raw headers text is required' });
-
-        try {
-            const hops = [];
-            let spfStatus = 'neutral';
-            let dkimStatus = 'neutral';
-            let dmarcStatus = 'neutral';
-
-            const lines = headersText.split('\n');
-            lines.forEach((line) => {
-                const clean = line.trim();
-                if (clean.toLowerCase().startsWith('received:')) {
-                    hops.push(clean.substring(0, 100)); // Capture first 100 characters of the hop
-                }
-                if (clean.toLowerCase().includes('spf=pass') || clean.toLowerCase().includes('spf=fail')) {
-                    spfStatus = clean.toLowerCase().includes('spf=pass') ? 'pass' : 'fail';
-                }
-                if (clean.toLowerCase().includes('dkim=pass') || clean.toLowerCase().includes('dkim=fail')) {
-                    dkimStatus = clean.toLowerCase().includes('dkim=pass') ? 'pass' : 'fail';
-                }
-                if (clean.toLowerCase().includes('dmarc=pass') || clean.toLowerCase().includes('dmarc=fail')) {
-                    dmarcStatus = clean.toLowerCase().includes('dmarc=pass') ? 'pass' : 'fail';
-                }
-            });
-
-            return res.json({
-                success: true,
-                hopsCount: hops.length,
-                hopsTrace: hops.slice(0, 10),
-                securityAlignments: {
-                    spf: spfStatus,
-                    dkim: dkimStatus,
-                    dmarc: dmarcStatus
-                },
-                message: `Parsed email header trace with ${hops.length} network hops.`
-            });
-        } catch (error) {
-            return res.status(400).json({ success: false, error: 'Failed to parse raw email headers' });
-        }
-    }
-
-    // Helper: Log security tool usage details in DB
-    static async logToolUsage(toolName, target, success, duration, req, errorMessage = null) {
-        try {
-            await db.run(
-                `INSERT INTO security_tool_usage (
-                    tool_name, input_data_hash, success, processing_time_ms, ip_address, user_agent, error_message
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                [
-                    toolName,
-                    crypto.createHash('sha256').update(target).digest('hex'),
-                    success ? 1 : 0,
-                    duration,
-                    req.ip || '127.0.0.1',
-                    req.get('User-Agent') || 'Unknown',
-                    errorMessage
-                ]
-            );
-        } catch (err) {
-            console.error('Failed to log tool usage in DB:', err);
-        }
-    }
+const { text, email, route, InputError } = require('../lib/input');
+const { ToolError, isPortOpen, isPublicAddress, publicFetch, readCertificate, readHostname, readUrl } = require('../lib/publicFetch');
+const { checkSite } = require('./siteCheck');
+const { askRegistry, readRecord } = require('./registry');
+
+// Every tool answers in the same shape:
+//   { success, verdict: 'good' | 'bad' | 'info', message, rows: [{ label, value, state? }], note? }
+// If a source can't be reached the tool says so. It never fills in a result.
+
+const KEYS = { breach: 'HIBP_API_KEY', virustotal: 'VIRUSTOTAL_API_KEY', abuseipdb: 'ABUSEIPDB_API_KEY' };
+const hasKey = (name) => Boolean(process.env[KEYS[name]]);
+
+function needKey(name) {
+    if (!hasKey(name)) throw new ToolError('This tool is switched off right now. It needs a paid data source that isn’t connected.', 503);
+    return process.env[KEYS[name]];
 }
 
-module.exports = new ToolsController();
+const day = (value) => (value ? new Date(value).toISOString().slice(0, 10) : 'Not given');
+const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+function explain(err) {
+    if (err.isToolError || err.isInputError) return err;
+    if (err.code === 'ENOTFOUND' || err.code === 'EAI_AGAIN') return new ToolError('We couldn’t find that address. Check the spelling.', 404);
+    if (err.code === 'ECONNREFUSED') return new ToolError('The site refused the connection.', 502);
+    if (['ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE'].includes(err.code)) return new ToolError('The site dropped the connection.', 502);
+    if (/CERT|SSL|TLS|ALTNAME|SELF_SIGNED|LEAF_SIGNATURE|ISSUER/i.test(err.code || '')) return new ToolError('The site’s certificate isn’t valid. Try the certificate tool to see why.', 502);
+    return err;
+}
+
+// Records that a tool ran, not who ran it or what they typed.
+const tool = (name, handler) => route(async (req, res) => {
+    const started = Date.now();
+    let failure = null;
+    try {
+        const answer = await handler(req);
+        res.json({ success: true, ...answer });
+    } catch (err) {
+        failure = explain(err);
+        throw failure;
+    } finally {
+        db.run(
+            'INSERT INTO security_tool_usage (tool_name, input_data_hash, success, processing_time_ms) VALUES (?, ?, ?, ?)',
+            [name, '', failure ? 0 : 1, Date.now() - started]
+        ).catch((err) => console.error('Tool use was not recorded:', err.message));
+    }
+});
+
+async function askService(name, url, headers) {
+    const response = await publicFetch(url, { headers, follow: false });
+    if (response.status === 404) return null;
+    if (response.status === 429) throw new ToolError(`${name} is busy. Try again in a minute.`, 503);
+    if (response.status !== 200) throw new ToolError(`${name} didn’t give an answer. Try again later.`, 502);
+    return JSON.parse(response.body);
+}
+
+const site = tool('site_check', async (req) => ({ result: await checkSite(readHostname(req.body.domain)) }));
+
+const emailBreach = tool('email_breach', async (req) => {
+    const key = needKey('breach');
+    const address = email(req.body.email);
+    const breaches = await askService('Have I Been Pwned', `https://haveibeenpwned.com/api/v3/breachedaccount/${encodeURIComponent(address)}?truncateResponse=false`, { 'hibp-api-key': key });
+    if (!breaches) return { verdict: 'good', message: 'This address isn’t in any breach that Have I Been Pwned knows about.', rows: [] };
+    return {
+        verdict: 'bad',
+        message: `This address is in ${plural(breaches.length, 'known breach', 'known breaches')}.`,
+        rows: breaches.map((b) => ({ label: b.Title, value: `${b.BreachDate}: ${b.DataClasses.join(', ').toLowerCase()}`, state: 'bad' })),
+        note: 'Change the password anywhere you used it with this address, and turn on two-step sign-in.'
+    };
+});
+
+function readScan(stats, thing) {
+    const flagged = stats.malicious + stats.suspicious;
+    const total = Object.values(stats).reduce((sum, n) => sum + n, 0);
+    return {
+        verdict: flagged ? 'bad' : 'good',
+        message: flagged ? `${flagged} of ${total} scanners flagged this ${thing}.` : `None of the ${total} scanners flagged this ${thing}.`,
+        rows: [
+            { label: 'Malicious', value: String(stats.malicious), state: stats.malicious ? 'bad' : 'good' },
+            { label: 'Suspicious', value: String(stats.suspicious), state: stats.suspicious ? 'bad' : 'good' },
+            { label: 'Harmless', value: String(stats.harmless) },
+            { label: 'No opinion', value: String(stats.undetected) }
+        ]
+    };
+}
+
+const urlScan = tool('url_scan', async (req) => {
+    const key = needKey('virustotal');
+    const id = Buffer.from(readUrl(req.body.url).href).toString('base64url');
+    const report = await askService('VirusTotal', `https://www.virustotal.com/api/v3/urls/${id}`, { 'x-apikey': key });
+    if (!report) return { verdict: 'info', message: 'VirusTotal has never seen this link, so nobody can say yet if it’s safe.', rows: [] };
+    return readScan(report.data.attributes.last_analysis_stats, 'link');
+});
+
+const fileScan = tool('file_scan', async (req) => {
+    const key = needKey('virustotal');
+    const hash = text(req.body.fileHash, 'File fingerprint', { max: 64, required: true }).toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new InputError('The file fingerprint must be a SHA-256 hash.');
+    const report = await askService('VirusTotal', `https://www.virustotal.com/api/v3/files/${hash}`, { 'x-apikey': key });
+    if (!report) return { verdict: 'info', message: 'VirusTotal has never seen this file. That doesn’t mean it’s safe.', rows: [] };
+    return readScan(report.data.attributes.last_analysis_stats, 'file');
+});
+
+function readPublicIp(value) {
+    const ip = text(value, 'IP address', { max: 45, required: true });
+    if (!net.isIP(ip)) throw new InputError('Enter an IP address, like 8.8.8.8.');
+    if (!isPublicAddress(ip)) throw new ToolError('That address isn’t on the public internet, so we can’t check it.');
+    return ip;
+}
+
+const ipReputation = tool('ip_reputation', async (req) => {
+    const key = needKey('abuseipdb');
+    const ip = readPublicIp(req.body.ip);
+    const report = await askService('AbuseIPDB', `https://api.abuseipdb.com/api/v2/check?ipAddress=${encodeURIComponent(ip)}&maxAgeInDays=90`, { Key: key, Accept: 'application/json' });
+    const data = report.data;
+    return {
+        verdict: data.abuseConfidenceScore >= 25 ? 'bad' : 'good',
+        message: data.totalReports ? `${plural(data.totalReports, 'abuse report')} in the last 90 days.` : 'No abuse reports in the last 90 days.',
+        rows: [
+            { label: 'Abuse score', value: `${data.abuseConfidenceScore} out of 100` },
+            { label: 'Provider', value: data.isp || 'Not given' },
+            { label: 'Country', value: data.countryCode || 'Not given' }
+        ]
+    };
+});
+
+const certificate = tool('ssl_check', async (req) => {
+    const host = readHostname(req.body.domain);
+    const cert = await readCertificate(host);
+    const days = Math.floor((cert.validTo - Date.now()) / 86400000);
+    const good = cert.trusted && days >= 14;
+    return {
+        verdict: good ? 'good' : 'bad',
+        message: !cert.trusted ? 'Browsers won’t trust this certificate.' : days >= 0 ? `The certificate is valid for ${plural(days, 'more day')}.` : 'The certificate has expired.',
+        rows: [
+            { label: 'Trusted by browsers', value: cert.trusted ? 'Yes' : `No (${cert.problem})`, state: cert.trusted ? 'good' : 'bad' },
+            { label: 'Issued by', value: cert.issuer || 'Not given' },
+            { label: 'Starts', value: day(cert.validFrom) },
+            { label: 'Ends', value: day(cert.validTo), state: days >= 14 ? 'good' : 'bad' },
+            { label: 'Connection', value: (cert.protocol || 'Unknown').replace('v', ' ') },
+            { label: 'Covers', value: cert.names.slice(0, 20).join(', ') || cert.subject || 'Not given' }
+        ]
+    };
+});
+
+const dnsRecords = tool('dns_lookup', async (req) => {
+    const host = readHostname(req.body.domain);
+    const kinds = [['A', 'IPv4 (A)'], ['AAAA', 'IPv6 (AAAA)'], ['CNAME', 'Alias (CNAME)'], ['MX', 'Mail (MX)'], ['NS', 'Name servers (NS)'], ['TXT', 'Text (TXT)'], ['CAA', 'Certificate issuers (CAA)']];
+    const answers = await Promise.all(kinds.map(async ([kind, label]) => {
+        try {
+            const records = await dns.resolve(host, kind);
+            return records.map((r) => {
+                if (kind === 'MX') return { label, value: `${r.exchange} (priority ${r.priority})` };
+                if (kind === 'TXT') return { label, value: r.join('') };
+                if (kind === 'CAA') return { label, value: Object.entries(r).filter(([k]) => k !== 'critical').map(([k, v]) => `${k}: ${v}`).join(', ') };
+                return { label, value: r };
+            });
+        } catch (err) {
+            return ['ENODATA', 'ENOTFOUND'].includes(err.code) ? [] : [{ label, value: 'The DNS server didn’t answer', state: 'bad' }];
+        }
+    }));
+    const rows = answers.flat();
+    return { verdict: 'info', message: rows.length ? `${plural(rows.length, 'record')} for ${host}.` : `${host} has no DNS records.`, rows };
+});
+
+const whois = tool('whois_lookup', async (req) => {
+    const host = readHostname(req.body.domain).replace(/^www\./, '');
+    const { registered, record } = await askRegistry(host);
+    if (registered === null) throw new ToolError(`The registry for .${host.split('.').pop()} doesn’t answer this kind of question.`, 502);
+    if (!registered) return { verdict: 'info', message: `The registry has no record of ${host}. Use the main domain, without a subdomain.`, rows: [] };
+    const info = readRecord(record);
+    return {
+        verdict: 'info',
+        message: `${host} is registered.`,
+        rows: [
+            { label: 'Registrar', value: info.registrar || 'Not given' },
+            { label: 'Registered', value: day(info.created) },
+            { label: 'Last changed', value: day(info.updated) },
+            { label: 'Runs out', value: day(info.expires) },
+            { label: 'Name servers', value: info.nameservers.join(', ') || 'Not given' },
+            { label: 'DNSSEC', value: info.signed === null ? 'Not given' : info.signed ? 'On' : 'Off' }
+        ]
+    };
+});
+
+const PORTS = [[21, 'FTP'], [22, 'SSH'], [23, 'Telnet'], [25, 'SMTP'], [53, 'DNS'], [80, 'HTTP'], [110, 'POP3'], [143, 'IMAP'], [443, 'HTTPS'], [3306, 'MySQL'], [3389, 'Remote desktop'], [5432, 'PostgreSQL'], [6379, 'Redis'], [8080, 'HTTP (other)'], [27017, 'MongoDB']];
+const RISKY = new Set([21, 23, 3306, 3389, 5432, 6379, 27017]);
+
+const ports = tool('port_scan', async (req) => {
+    if (req.body.allowed !== true) throw new InputError('Confirm that you own this server or have permission to test it.');
+    const host = readHostname(req.body.domain);
+    const found = await Promise.all(PORTS.map(async ([port, name]) => ({ port, name, state: await isPortOpen(host, port) })));
+    const open = found.filter((p) => p.state === 'open');
+    const risky = open.filter((p) => RISKY.has(p.port));
+    return {
+        verdict: risky.length ? 'bad' : 'info',
+        message: `${open.length} of ${PORTS.length} ports are open.`,
+        rows: found.map((p) => ({ label: `${p.port} ${p.name}`, value: p.state[0].toUpperCase() + p.state.slice(1), state: p.state !== 'open' ? undefined : RISKY.has(p.port) ? 'bad' : 'good' })),
+        note: risky.length ? `${risky.map((p) => p.name).join(', ')} shouldn’t be reachable from the whole internet. Put it behind a firewall or a VPN.` : undefined
+    };
+});
+
+const HEADERS = [
+    ['strict-transport-security', 'Strict-Transport-Security'],
+    ['content-security-policy', 'Content-Security-Policy'],
+    ['x-frame-options', 'X-Frame-Options'],
+    ['x-content-type-options', 'X-Content-Type-Options'],
+    ['referrer-policy', 'Referrer-Policy'],
+    ['permissions-policy', 'Permissions-Policy']
+];
+
+const headers = tool('headers_analyzer', async (req) => {
+    const response = await publicFetch(req.body.url, { maxBytes: 1 });
+    const value = (name) => [response.headers[name]].flat().filter(Boolean).join('; ');
+    const rows = HEADERS.map(([name, label]) => {
+        if (value(name)) return { label, value: value(name).slice(0, 300), state: 'good' };
+        if (name === 'x-frame-options' && /frame-ancestors/i.test(value('content-security-policy'))) return { label, value: 'Covered by frame-ancestors in the content security policy', state: 'good' };
+        return { label, value: 'Missing', state: 'bad' };
+    });
+    const present = rows.filter((r) => r.state === 'good').length;
+    for (const name of ['server', 'x-powered-by']) if (value(name)) rows.push({ label: `Shows its software (${name})`, value: value(name) });
+    return { verdict: present === HEADERS.length ? 'good' : 'bad', message: `${present} of ${HEADERS.length} protective headers are set on ${response.url}.`, rows };
+});
+
+const subdomains = tool('subdomains_find', async (req) => {
+    const host = readHostname(req.body.domain).replace(/^www\./, '');
+    let entries;
+    try {
+        const response = await publicFetch(`https://crt.sh/?q=${encodeURIComponent(`%.${host}`)}&output=json`, { timeout: 20000, maxBytes: 8000000 });
+        entries = JSON.parse(response.body);
+    } catch {
+        throw new ToolError('The certificate log (crt.sh) didn’t answer. It’s often busy, so try again in a few minutes.', 502);
+    }
+    const names = [...new Set(entries.flatMap((e) => e.name_value.toLowerCase().split('\n')))].filter((n) => n.endsWith(`.${host}`) && !n.startsWith('*')).sort();
+    return {
+        verdict: 'info',
+        message: names.length ? `${plural(names.length, 'name')} under ${host} in public certificate logs${names.length > 150 ? '. Here are the first 150' : ''}.` : `No names under ${host} in public certificate logs.`,
+        rows: names.slice(0, 150).map((n) => ({ label: n, value: '' }))
+    };
+});
+
+// Spamhaus and the others answer through DNS: 127.0.0.x means listed, "not
+// found" means not listed, and 127.255.255.x means they refused the question.
+const LISTS = [['zen.spamhaus.org', 'Spamhaus'], ['bl.spamcop.net', 'SpamCop'], ['b.barracudacentral.org', 'Barracuda']];
+
+function readListAnswer(addresses) {
+    if (addresses.some((a) => a.startsWith('127.255.255.'))) return 'unknown';
+    return addresses.some((a) => a.startsWith('127.')) ? 'listed' : 'unknown';
+}
+
+const blocklists = tool('blacklist_check', async (req) => {
+    const target = text(req.body.target, 'IP address or domain', { max: 253, required: true });
+    let ip = target;
+    if (net.isIP(target)) readPublicIp(target);
+    else [ip] = await dns.resolve4(readHostname(target));
+    if (!net.isIPv4(ip) || !isPublicAddress(ip)) throw new ToolError('Only public IPv4 addresses can be checked.');
+    const reversed = ip.split('.').reverse().join('.');
+    const rows = await Promise.all(LISTS.map(async ([zone, label]) => {
+        let state;
+        try {
+            state = readListAnswer(await dns.resolve4(`${reversed}.${zone}`));
+        } catch (err) {
+            state = err.code === 'ENOTFOUND' ? 'clear' : 'unknown';
+        }
+        return { label, value: { listed: 'Listed', clear: 'Not listed', unknown: 'Didn’t answer us' }[state], state: { listed: 'bad', clear: 'good' }[state] };
+    }));
+    const listed = rows.filter((r) => r.state === 'bad').length;
+    const answered = rows.filter((r) => r.state).length;
+    return {
+        verdict: listed ? 'bad' : answered ? 'good' : 'info',
+        message: listed ? `${ip} is on ${plural(listed, 'blocklist')}.` : answered ? `${ip} isn’t on the ${plural(answered, 'blocklist')} that answered.` : 'None of the blocklists answered us.',
+        rows
+    };
+});
+
+const technologies = tool('tech_detect', async (req) => {
+    const response = await publicFetch(req.body.url);
+    const { body: html, headers: h } = response;
+    const signs = [
+        ['WordPress', /wp-content\/|wp-includes\//], ['Shopify', /cdn\.shopify\.com|Shopify\.theme/], ['Next.js', /\/_next\/static|__NEXT_DATA__/],
+        ['Nuxt', /__NUXT__|\/_nuxt\//], ['Wix', /static\.wixstatic\.com/], ['Squarespace', /static1\.squarespace\.com/], ['Webflow', /data-wf-(page|site)/],
+        ['Drupal', /Drupal\.settings|\/sites\/default\/files/], ['jQuery', /jquery[.-][\d.]*(min\.)?js/i], ['Google Analytics', /googletagmanager\.com\/gtag|google-analytics\.com/],
+        ['Google Tag Manager', /googletagmanager\.com\/gtm/], ['Tailwind CSS', /cdn\.tailwindcss\.com|--tw-/], ['Bootstrap', /bootstrap[.\d-]*(min\.)?(css|js)/i]
+    ].filter(([, pattern]) => pattern.test(html)).map(([name]) => ({ label: name, value: 'Found in the page' }));
+    if (h['cf-ray']) signs.push({ label: 'Cloudflare', value: 'Found in the headers' });
+    if (h['x-vercel-id']) signs.push({ label: 'Vercel', value: 'Found in the headers' });
+    if (h['x-nf-request-id']) signs.push({ label: 'Netlify', value: 'Found in the headers' });
+    if (h['x-powered-by']) signs.push({ label: String(h['x-powered-by']), value: 'Announced by x-powered-by' });
+    if (h.server) signs.push({ label: String(h.server), value: 'Announced by the server header' });
+    return { verdict: 'info', message: signs.length ? `Found ${plural(signs.length, 'sign')} of what runs ${new URL(response.url).hostname}.` : 'The page gives nothing away about how it was built.', rows: signs };
+});
+
+const sitemap = tool('sitemap_val', async (req) => {
+    const url = readUrl(req.body.url);
+    if (url.pathname === '/') url.pathname = '/sitemap.xml';
+    const response = await publicFetch(url, { maxBytes: 5000000 });
+    if (response.status !== 200) throw new ToolError(`There’s no sitemap at ${url.href}. The site answered with ${response.status}.`, 404);
+    const isIndex = /<sitemapindex[\s>]/.test(response.body);
+    const valid = isIndex || /<urlset[\s>]/.test(response.body);
+    const links = [...response.body.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)].map((m) => m[1]);
+    const strays = links.filter((l) => { try { return new URL(l).hostname !== new URL(response.url).hostname; } catch { return true; } });
+    if (!valid) return { verdict: 'bad', message: 'That file isn’t a sitemap.', rows: [] };
+    return {
+        verdict: links.length && !strays.length ? 'good' : 'bad',
+        message: `${isIndex ? 'A list of' : 'A sitemap with'} ${plural(links.length, isIndex ? 'sitemap' : 'page')}.`,
+        rows: [
+            { label: 'Address', value: response.url },
+            { label: 'Links to other sites, or broken links', value: String(strays.length), state: strays.length ? 'bad' : 'good' }
+        ]
+    };
+});
+
+// Follows RFC 9309: the group that names the crawler wins over "*", the
+// longest matching rule wins, and "allow" wins a tie.
+function robotsAllows(file, agent, path) {
+    const groups = [];
+    let group = null;
+    let lastWasAgent = false;
+    for (const raw of file.split(/\r\n?|\n/)) {
+        const match = raw.replace(/#.*/, '').match(/^\s*([a-z-]+)\s*:\s*(.*?)\s*$/i);
+        if (!match) continue;
+        const field = match[1].toLowerCase();
+        const value = match[2];
+        if (field === 'user-agent') {
+            if (!lastWasAgent) groups.push((group = { agents: [], rules: [] }));
+            group.agents.push(value.toLowerCase());
+            lastWasAgent = true;
+        } else {
+            if (group && (field === 'allow' || field === 'disallow') && value) group.rules.push({ allow: field === 'allow', value });
+            if (field === 'allow' || field === 'disallow') lastWasAgent = false;
+        }
+    }
+    const name = agent.toLowerCase();
+    let mine = groups.filter((g) => g.agents.some((a) => a !== '*' && a && name.includes(a)));
+    if (!mine.length) mine = groups.filter((g) => g.agents.includes('*'));
+    // Matches without building a pattern from the file, which could be slow on purpose.
+    const matches = (rule) => {
+        const anchored = rule.endsWith('$');
+        const parts = (anchored ? rule.slice(0, -1) : rule).split('*');
+        if (!path.startsWith(parts[0])) return false;
+        let at = parts[0].length;
+        for (let i = 1; i < parts.length; i += 1) {
+            if (anchored && i === parts.length - 1) return path.length - parts[i].length >= at && path.endsWith(parts[i]);
+            const found = path.indexOf(parts[i], at);
+            if (found === -1) return false;
+            at = found + parts[i].length;
+        }
+        return !anchored || at === path.length;
+    };
+    const best = mine.flatMap((g) => g.rules).filter((r) => matches(r.value)).sort((a, b) => b.value.length - a.value.length || b.allow - a.allow)[0];
+    return { allowed: best ? best.allow : true, rule: best ? `${best.allow ? 'Allow' : 'Disallow'}: ${best.value}` : null };
+}
+
+const robots = tool('robots_test', async (req) => {
+    const url = readUrl(req.body.url);
+    const agent = text(req.body.userAgent, 'Crawler name', { max: 100 }) || '*';
+    const path = text(req.body.checkPath, 'Path', { max: 500 }) || '/';
+    if (!path.startsWith('/')) throw new InputError('The path must start with a slash, like /admin.');
+    const response = await publicFetch(new URL('/robots.txt', url));
+    if (response.status >= 500) throw new ToolError(`The site answered with an error (${response.status}).`, 502);
+    if (response.status !== 200) return { verdict: 'info', message: 'The site has no robots.txt, so crawlers may visit every page.', rows: [] };
+    const { allowed, rule } = robotsAllows(response.body, agent, path);
+    return {
+        verdict: 'info',
+        message: `${agent === '*' ? 'Crawlers' : agent} ${allowed ? 'may' : 'may not'} visit ${path}.`,
+        rows: [{ label: 'Rule that decides', value: rule || 'No rule matches, so it’s allowed' }, { label: 'File', value: response.url }]
+    };
+});
+
+const list = (req, res) => res.json({
+    success: true,
+    switchedOff: [
+        ...(hasKey('breach') ? [] : ['email-breach']),
+        ...(hasKey('virustotal') ? [] : ['link-scan', 'file-scan']),
+        ...(hasKey('abuseipdb') ? [] : ['ip-reputation'])
+    ]
+});
+
+module.exports = { blocklists, certificate, dnsRecords, emailBreach, fileScan, headers, ipReputation, list, ports, readListAnswer, robots, robotsAllows, site, sitemap, subdomains, technologies, urlScan, whois };
