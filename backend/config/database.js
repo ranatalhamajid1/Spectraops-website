@@ -1,4 +1,4 @@
-const sqlite3 = require('sqlite3').verbose();
+const sqlite3 = require('sqlite3');
 const path = require('path');
 const fs = require('fs');
 const bcrypt = require('bcrypt');
@@ -10,73 +10,18 @@ class Database {
     }
 
     async initialize() {
-        try {
-            const dataDir = path.dirname(this.dbPath);
-            if (!fs.existsSync(dataDir)) {
-                fs.mkdirSync(dataDir, { recursive: true });
-            }
-
-            this.db = new sqlite3.Database(this.dbPath);
-            await this.createTables();
-            await this.seedDefaultData();
-            console.log('✅ Database initialized successfully');
-        } catch (error) {
-            console.error('❌ Database initialization error:', error);
-            throw error;
+        const dataDir = path.dirname(this.dbPath);
+        if (!fs.existsSync(dataDir)) {
+            fs.mkdirSync(dataDir, { recursive: true });
         }
+
+        this.db = new sqlite3.Database(this.dbPath);
+        await this.createTables();
+        await this.seedDefaultData();
     }
 
     async createTables() {
         const tables = [
-            // Contact submissions table
-            `CREATE TABLE IF NOT EXISTS contact_submissions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                email TEXT NOT NULL,
-                phone TEXT,
-                company TEXT,
-                subject TEXT NOT NULL,
-                message TEXT NOT NULL,
-                service_type TEXT,
-                priority TEXT DEFAULT 'medium',
-                status TEXT DEFAULT 'new',
-                ip_address TEXT,
-                user_agent TEXT,
-                referrer TEXT,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                responded_at DATETIME,
-                assigned_to TEXT,
-                response_message TEXT,
-                follow_up_date DATETIME,
-                source TEXT DEFAULT 'website'
-            )`,
-
-            // Contact responses table
-            `CREATE TABLE IF NOT EXISTS contact_responses (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                contact_id INTEGER NOT NULL,
-                responder_name TEXT NOT NULL,
-                response_text TEXT NOT NULL,
-                response_type TEXT DEFAULT 'email',
-                sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                delivery_status TEXT DEFAULT 'pending',
-                FOREIGN KEY (contact_id) REFERENCES contact_submissions (id)
-            )`,
-
-            // Contact categories/services table
-            `CREATE TABLE IF NOT EXISTS contact_services (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                service_code TEXT UNIQUE NOT NULL,
-                service_name TEXT NOT NULL,
-                description TEXT,
-                priority_level INTEGER DEFAULT 3,
-                auto_assign_to TEXT,
-                estimated_response_time TEXT DEFAULT '24 hours',
-                is_active BOOLEAN DEFAULT 1,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )`,
-
             // Admin users table
             `CREATE TABLE IF NOT EXISTS admin_users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -105,22 +50,6 @@ class Database {
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )`,
 
-            // Website analytics table
-            `CREATE TABLE IF NOT EXISTS website_analytics (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                page_url TEXT NOT NULL,
-                visitor_ip TEXT,
-                user_agent TEXT,
-                referrer TEXT,
-                session_id TEXT,
-                visit_duration INTEGER,
-                actions_taken TEXT,
-                device_type TEXT,
-                browser_name TEXT,
-                country TEXT,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )`,
-
             // Email notifications log
             `CREATE TABLE IF NOT EXISTS email_notifications (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -143,6 +72,7 @@ class Database {
                 mfa_secret TEXT NOT NULL,
                 mfa_enabled BOOLEAN DEFAULT 0,
                 backup_codes TEXT,
+                last_step INTEGER,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (user_id) REFERENCES admin_users (id) ON DELETE CASCADE
@@ -167,6 +97,8 @@ class Database {
                 phone TEXT,
                 company TEXT,
                 source TEXT,
+                subject TEXT,
+                message TEXT,
                 status TEXT DEFAULT 'new',
                 notes TEXT,
                 assigned_to INTEGER,
@@ -231,15 +163,6 @@ class Database {
                 status TEXT DEFAULT 'applied',
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (job_id) REFERENCES job_listings (id) ON DELETE CASCADE
-            )`,
-
-            // Domain Search History table
-            `CREATE TABLE IF NOT EXISTS domain_search_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                domain_name TEXT NOT NULL,
-                is_available BOOLEAN NOT NULL,
-                checked_by TEXT,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )`
         ];
 
@@ -247,122 +170,34 @@ class Database {
             await this.run(table);
         }
 
-        // Create indexes for better performance
-        const indexes = [
-            'CREATE INDEX IF NOT EXISTS idx_contact_email ON contact_submissions(email)',
-            'CREATE INDEX IF NOT EXISTS idx_contact_status ON contact_submissions(status)',
-            'CREATE INDEX IF NOT EXISTS idx_contact_created ON contact_submissions(created_at)',
-            'CREATE INDEX IF NOT EXISTS idx_tool_usage_created ON security_tool_usage(created_at)',
-            'CREATE INDEX IF NOT EXISTS idx_analytics_page ON website_analytics(page_url)'
-        ];
-
-        for (const index of indexes) {
-            await this.run(index);
-        }
+        // Columns added after the first release, for databases that already exist.
+        await this.addColumn('crm_leads', 'subject', 'TEXT');
+        await this.addColumn('crm_leads', 'message', 'TEXT');
+        await this.addColumn('user_mfa', 'last_step', 'INTEGER');
+        await this.run('CREATE INDEX IF NOT EXISTS idx_tool_usage_created ON security_tool_usage(created_at)');
     }
 
+    async addColumn(table, column, type) {
+        const columns = await this.all(`PRAGMA table_info(${table})`);
+        if (!columns.some((c) => c.name === column)) await this.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
+
+    // Creates the staff accounts the first time. Each one needs its own
+    // password in the hosting settings or in backend/.env, and an account
+    // without a password isn't created. Never commit these.
     async seedDefaultData() {
-        // Check if services already exist
-        const existingServices = await this.get('SELECT COUNT(*) as count FROM contact_services');
-        
-        if (existingServices.count === 0) {
-            const services = [
-                {
-                    code: 'penetration-testing',
-                    name: 'Penetration Testing',
-                    description: 'Comprehensive security assessments and vulnerability analysis',
-                    priority: 4,
-                    assignTo: 'Jamshed Fareed',
-                    responseTime: '24 hours'
-                },
-                {
-                    code: 'soc-consultation',
-                    name: 'SOC Consultation',
-                    description: '24/7 security operations center setup and management',
-                    priority: 5,
-                    assignTo: 'Jamshed Fareed',
-                    responseTime: '12 hours'
-                },
-                {
-                    code: 'web-development',
-                    name: 'Web Development',
-                    description: 'Secure web application development and API creation',
-                    priority: 3,
-                    assignTo: 'Rana Talha Majid',
-                    responseTime: '48 hours'
-                },
-                {
-                    code: 'security-training',
-                    name: 'Security Training',
-                    description: 'Employee awareness and technical security training',
-                    priority: 3,
-                    assignTo: 'Jamshed Fareed',
-                    responseTime: '48 hours'
-                },
-                {
-                    code: 'red-teaming',
-                    name: 'Red Team Assessment',
-                    description: 'Advanced persistent threat simulation and testing',
-                    priority: 5,
-                    assignTo: 'Jamshed Fareed',
-                    responseTime: '24 hours'
-                },
-                {
-                    code: 'consulting',
-                    name: 'Security Consulting',
-                    description: 'Strategic cybersecurity guidance and advisory services',
-                    priority: 4,
-                    assignTo: 'Ali Haider',
-                    responseTime: '24 hours'
-                },
-                {
-                    code: 'general-inquiry',
-                    name: 'General Inquiry',
-                    description: 'General questions and information requests',
-                    priority: 2,
-                    assignTo: 'Muhammad Ammar',
-                    responseTime: '72 hours'
-                }
-            ];
-
-            for (const service of services) {
-                await this.run(`
-                    INSERT INTO contact_services (service_code, service_name, description, priority_level, auto_assign_to, estimated_response_time)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                `, [service.code, service.name, service.description, service.priority, service.assignTo, service.responseTime]);
-            }
-
-            console.log('✅ Default services seeded');
-        }
-
-        // Check if admin user exists
-        const existingAdmin = await this.get('SELECT COUNT(*) as count FROM admin_users');
-        
-        if (existingAdmin.count === 0) {
-            // Set ADMIN_PASSWORD in the hosting settings or in backend/.env. Never commit it.
-            const adminPassword = process.env.ADMIN_PASSWORD;
-            if (!adminPassword) {
-                console.warn('⚠️ ADMIN_PASSWORD is not set. No admin accounts were created.');
-                return;
-            }
-            const hashedPassword = await bcrypt.hash(adminPassword, 12);
-            
-            const usersToSeed = [
-                { username: 'admin', email: 'spectraopsofficial@gmail.com', name: 'Rana Talha Majid', role: 'super_admin' },
-                { username: 'support', email: 'support@spectraops.pk', name: 'Security Support Specialist', role: 'support' },
-                { username: 'hr', email: 'hr@spectraops.pk', name: 'Hiring Executive', role: 'hr' },
-                { username: 'finance', email: 'billing@spectraops.pk', name: 'Finance Controller', role: 'finance' },
-                { username: 'content', email: 'content@spectraops.pk', name: 'Content Editor', role: 'content_manager' }
-            ];
-
-            for (const u of usersToSeed) {
-                await this.run(`
-                    INSERT INTO admin_users (username, email, password_hash, full_name, role)
-                    VALUES (?, ?, ?, ?, ?)
-                `, [u.username, u.email, hashedPassword, u.name, u.role]);
-            }
-
-            console.log('✅ Default users with RBAC roles seeded');
+        const { count } = await this.get('SELECT COUNT(*) AS count FROM admin_users');
+        if (count > 0) return;
+        const accounts = [
+            { username: 'admin', email: 'spectraopsofficial@gmail.com', name: 'Rana Talha Majid', role: 'super_admin', password: process.env.ADMIN_PASSWORD },
+            { username: 'support', email: 'support@spectraops.pk', name: 'Support', role: 'support', password: process.env.SUPPORT_PASSWORD },
+            { username: 'hr', email: 'hr@spectraops.pk', name: 'Hiring', role: 'hr', password: process.env.HR_PASSWORD },
+            { username: 'finance', email: 'billing@spectraops.pk', name: 'Finance', role: 'finance', password: process.env.FINANCE_PASSWORD },
+            { username: 'content', email: 'content@spectraops.pk', name: 'Content', role: 'content_manager', password: process.env.CONTENT_PASSWORD }
+        ].filter((account) => account.password);
+        if (!accounts.length) console.warn('ADMIN_PASSWORD is not set, so no staff accounts were created.');
+        for (const { username, email, name, role, password } of accounts) {
+            await this.run('INSERT INTO admin_users (username, email, password_hash, full_name, role) VALUES (?, ?, ?, ?, ?)', [username, email, await bcrypt.hash(password, 12), name, role]);
         }
     }
 

@@ -1,51 +1,20 @@
 const express = require('express');
-const AuthController = require('./controller');
+const auth = require('./controller');
 const { authenticateToken } = require('./middleware');
+const { limit } = require('../lib/limits');
 
 const router = express.Router();
+const attempts = () => limit({ minutes: 15, max: 5, onlyFailures: true, message: 'Too many failed attempts. Wait 15 minutes, then try again.' });
 
-// Public auth endpoints
-router.post('/login', AuthController.login);
-router.post('/verify-mfa', AuthController.verifyMfa);
-router.post('/refresh', AuthController.refresh);
-router.post('/logout', AuthController.logout);
+router.post('/login', attempts(), auth.login);
+router.post('/verify-mfa', attempts(), auth.verifyMfa);
+router.post('/refresh', auth.refresh);
+router.post('/logout', auth.logout);
 
-// Guarded settings endpoints (require JWT authentication)
-router.post('/setup-mfa', authenticateToken, AuthController.setupMfa);
-router.post('/activate-mfa', authenticateToken, AuthController.activateMfa);
-router.post('/disable-mfa', authenticateToken, AuthController.disableMfa);
-
-// Verify current session token validity
-router.get('/check', (req, res) => {
-    // If we reach this point, authenticateToken middleware can verify the session,
-    // but we can also do a passive check to return user details.
-    const authHeader = req.headers['authorization'];
-    const token = (authHeader && authHeader.split(' ')[1]) || req.headers['x-session-token'];
-
-    if (!token) {
-        return res.json({ success: true, authenticated: false });
-    }
-
-    try {
-        const jwt = require('jsonwebtoken');
-        const { JWT_SECRET } = require('../config/secrets');
-        const decoded = jwt.verify(token, JWT_SECRET);
-        
-        if (decoded.mfaRequired) {
-            return res.json({ success: true, authenticated: false, mfaRequired: true });
-        }
-
-        return res.json({
-            success: true,
-            authenticated: true,
-            isLoggedIn: true,
-            user: decoded.username,
-            role: decoded.role,
-            userId: decoded.id
-        });
-    } catch (err) {
-        return res.json({ success: true, authenticated: false, error: 'Token expired' });
-    }
-});
+const passwordOrCode = attempts();
+router.get('/mfa', authenticateToken, auth.mfaStatus);
+router.post('/setup-mfa', authenticateToken, auth.setupMfa);
+router.post('/activate-mfa', authenticateToken, passwordOrCode, auth.activateMfa);
+router.post('/disable-mfa', authenticateToken, passwordOrCode, auth.disableMfa);
 
 module.exports = router;
